@@ -1,4 +1,4 @@
-"""build 25 — graph ② / ②b / Analyze in USD at operation-time prices (as graph ①) and in coin."""
+"""build 25 — graph ② / ②b in USD at operation-time prices (as graph ①) and in coin."""
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.domain.leg_cash import LegCash
 from app.pipelines.silver_to_gold import _deal_usd, _upl_usd
-from app.web.reports import _coin_metrics, _coin_prices
+from app.web.reports import _coin_prices
 
 D = date(2026, 11, 19)
 
@@ -42,15 +42,6 @@ def test_unrealized_at_the_snapshots_own_price():
            captured_at=datetime(2026, 11, 19, 9))
     assert _upl_usd(p, Rates()) == approx(63.0)
     assert _upl_usd(NS(**{**vars(p), "idx_px": None}), Rates()) == approx(60.0)
-
-
-def test_coin_metrics_only_for_one_coin():
-    ds = [NS(underlying="BTC-USD", realized_pnl=0.002), NS(underlying="BTC-USD", realized_pnl=-0.001)]
-    m = _coin_metrics(ds)
-    assert m["coin"] == "BTC" and m["net_pnl_coin"] == approx(0.001)
-    assert m["avg_win_coin"] == approx(0.002) and m["avg_loss_coin"] == approx(-0.001)
-    m = _coin_metrics(ds + [NS(underlying="ETH-USD", realized_pnl=0.1)])
-    assert m["coin"] is None and m["net_pnl_coin"] is None and m["mixed_coins"]
 
 
 def test_coin_prices_balance_then_position_then_candle():

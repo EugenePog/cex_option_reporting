@@ -3,8 +3,9 @@
 These are the manually-managed tables (users, accounts, subaccounts, strategies, rules, contract
 sizes per exchange, Telegram notification settings) plus
 a few system tables (audit_log, pipeline_watermark, notification_state — written by the alerts
-worker) and the app-written manual strategy links (strategy_link, written by the admin Box
-builder — NOT seeded).
+worker), the app-written manual strategy links (strategy_link, written by the admin Box
+builder — NOT seeded) and the admin Analyze tab's what-if boxes / positions (virtual_box,
+virtual_leg, build 26 — NOT seeded, never read by the pipeline or the Dashboard).
 Silver/gold rows are scoped and tagged via these. Kept in their own module; imported by
 app.db.models so a single import registers all.
 """
@@ -343,6 +344,81 @@ class NotificationFeedState(Base):
     last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_value: Mapped[float | None] = mapped_column(Numeric, nullable=True)  # minutes without price
     last_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class VirtualBox(Base):
+    """build 26 (0032) — a what-if box of the admin Analyze tab. App-written, not seeded; never read
+    by the pipeline, the Dashboard, the Box builder or the alerts worker.
+
+    Two kinds, one table:
+      * strategy_id IS NULL      a VIRTUAL box: `name` / `color` of its own; `hedged_qty` = its Q
+                                 (Position hedged, ≥ 0, NULL = not set) in `hedged_ccy`.
+      * strategy_id = a real box virtual ADDITIONS to that box (core.strategy): `hedged_qty` = what
+                                 is added to the box's own Position hedged (may be negative — the
+                                 Analyze tab shows and edits the sum, real + virtual, which stays
+                                 ≥ 0); no name of its own. At most one per real box × underlying.
+    Each belongs to one account and one underlying (the Analyze filters it was made under). Its
+    option legs are core.virtual_leg (deleted with it). Virtual legs are not anchored in time: they
+    are drawn and valued as if opened NOW, at every redraw ("sliding" with the current time).
+    """
+
+    __tablename__ = "virtual_box"
+    __table_args__ = (
+        # an addition to a real box belongs to that box's own account (as strategy_link)
+        ForeignKeyConstraint(["strategy_id", "subaccount_id"],
+                             ["core.strategy.id", "core.strategy.subaccount_id"],
+                             name="fk_virtual_box_strategy_same_subaccount"),
+        CheckConstraint("(strategy_id IS NULL) = (name IS NOT NULL)",
+                        name="ck_virtual_box_name_or_strategy"),
+        CheckConstraint("strategy_id IS NOT NULL OR hedged_qty IS NULL OR hedged_qty >= 0",
+                        name="ck_virtual_box_hedged_qty"),
+        Index("uq_virtual_box_strategy", "subaccount_id", "underlying", "strategy_id",
+              unique=True, postgresql_where=text("strategy_id IS NOT NULL")),
+        Index("uq_virtual_box_name", "subaccount_id", "underlying", text("lower(name)"),
+              unique=True, postgresql_where=text("strategy_id IS NULL")),
+        {"schema": CORE},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    subaccount_id: Mapped[int] = mapped_column(Integer, ForeignKey("core.subaccount.id"))
+    underlying: Mapped[str] = mapped_column(String(32))            # e.g. 'BTC-USD'
+    strategy_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    color: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    hedged_qty: Mapped[float | None] = mapped_column(Numeric, nullable=True)
+    hedged_ccy: Mapped[str | None] = mapped_column(String(16), nullable=True)   # e.g. 'BTC'
+    created_by: Mapped[int | None] = mapped_column(Integer, ForeignKey("core.user.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class VirtualLeg(Base):
+    """build 26 (0032) — a virtual option position of a core.virtual_box: one row per instrument.
+
+    `qty` = signed size in the coin (BTC): + bought, − sold. For an addition to a real box it is
+    the VIRTUAL part only — the Analyze tab shows real open size + qty and stores what the typed
+    total needs on top of the real one (a cell set to 0 on a real position = qty = −real). A qty
+    of 0 is never stored (the row is deleted). Expired legs (expires_at ≤ now) are ignored.
+    """
+
+    __tablename__ = "virtual_leg"
+    __table_args__ = (
+        UniqueConstraint("virtual_box_id", "inst_id", name="uq_virtual_leg_inst"),
+        CheckConstraint("qty <> 0", name="ck_virtual_leg_qty"),
+        CheckConstraint("opt_type IN ('C', 'P')", name="ck_virtual_leg_opt_type"),
+        {"schema": CORE},
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    virtual_box_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("core.virtual_box.id", ondelete="CASCADE"), index=True)
+    inst_id: Mapped[str] = mapped_column(String(64))               # 'BTC-USD-270129-72000-C'
+    opt_type: Mapped[str] = mapped_column(String(2))               # 'C' | 'P'
+    strike: Mapped[float] = mapped_column(Numeric)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))   # 08:00 UTC (OKX)
+    qty: Mapped[float] = mapped_column(Numeric)
+    updated_by: Mapped[int | None] = mapped_column(Integer, ForeignKey("core.user.id"), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

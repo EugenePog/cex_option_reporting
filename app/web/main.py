@@ -1,5 +1,6 @@
-"""FastAPI app: authenticated Dashboard (graphs ①–⑥) + Analyze tab (Ⓐ) + admin Box builder (⑦)
-+ admin Settings (Telegram notifications, build 6).
+"""FastAPI app: authenticated Dashboard (graphs ①–⑥) + admin Analyze tab (Ⓐ, build 26: what-if on
+graph ① with virtual boxes / positions) + admin Box builder (⑦) + admin Settings (Telegram
+notifications, build 6).
 
 Server-rendered pages (Jinja2, dark theme) that fetch JSON from /api/* and draw Plotly charts.
 Auth is a signed session cookie; pages redirect to /login when not authenticated.
@@ -17,6 +18,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.db.base import SessionLocal
 from app.db.models_core import CoreUser
+from app.web.admin.analyze import router as analyze_router
 from app.web.admin.box_builder import router as box_builder_router
 from app.web.admin.settings import router as settings_router
 from app.web.deps import CurrentUser, get_current_user, get_optional_user
@@ -45,6 +47,7 @@ app.mount("/static", StaticFiles(directory=str(_HERE / "static")), name="static"
 app.include_router(reports_router)
 app.include_router(box_builder_router)   # admin-only: /api/admin/box-builder/*
 app.include_router(settings_router)      # admin-only: /api/admin/settings/*
+app.include_router(analyze_router)       # admin-only: /api/admin/analyze/* (build 26)
 
 
 @app.get("/healthz")
@@ -88,9 +91,13 @@ def dashboard(request: Request):
 
 @app.get("/analyze", response_class=HTMLResponse)
 def analyze_page(request: Request):
+    """Admin-only tab (build 26): what-if on graph ① — virtual boxes and virtual option legs /
+    Position hedged added to real boxes (core.virtual_box / virtual_leg), API /api/admin/analyze/*."""
     user = get_optional_user(request)
     if user is None:
         return RedirectResponse("/login", status_code=303)
+    if not user.is_admin:
+        return RedirectResponse("/", status_code=303)
     return templates.TemplateResponse(request, "analyze.html", {"user": user})
 
 

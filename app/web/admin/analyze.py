@@ -458,9 +458,32 @@ def what_if_price_boxes(underlying: str | None = None, subaccount: int | None = 
             quotes = MARKET.quotes(chosen)
         except MarketUnavailable:
             quotes = None
+    span = area_span(base)                     # before the virtual data: as on the Dashboard
     out = merge_virtual(base, items, quotes, ct_val, now, real_boxes)
     out["range"] = future_room(out.get("range"), now)
+    out["area_span"] = span
     return out
+
+
+def area_span(d: dict) -> float | None:
+    """The price span graph ① sizes its leg shading by (4 % of it): the candles + the boxes'
+    strikes — the same rule as the Dashboard's JS, taken from the real data before the virtual
+    additions, so the shading is the Dashboard's size. Empty legend-only boxes (no strikes) and
+    virtual legs leave it alone. None when there is nothing (the page then computes it itself)."""
+    lo, hi = float("inf"), float("-inf")
+    for c in d.get("candles") or []:
+        if c.get("l") is not None:
+            lo = min(lo, c["l"])
+        if c.get("h") is not None:
+            hi = max(hi, c["h"])
+    for b in d.get("boxes") or []:
+        if b.get("strike_lo") is not None:
+            lo = min(lo, b["strike_lo"])
+        if b.get("strike_hi") is not None:
+            hi = max(hi, b["strike_hi"])
+    if hi == float("-inf"):
+        return None
+    return hi - lo if hi > lo else (abs(hi) * 0.1 or 1.0)
 
 
 def future_room(rng: list | None, now: datetime) -> list | None:

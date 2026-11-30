@@ -193,3 +193,15 @@ def test_analyze_page_is_admin_only(monkeypatch):
 def test_old_analyze_endpoints_are_gone():
     assert client.get("/api/analyze").status_code == 404
     assert client.get("/api/deals").status_code == 404
+
+
+def test_area_span_is_the_dashboards_rule_and_skips_empty_boxes():
+    from app.web.admin.analyze import area_span
+    d = {"candles": [{"l": 55000.0, "h": 60000.0}, {"l": 57000.0, "h": 81000.0}],
+         "boxes": [{"strike_lo": 56000.0, "strike_hi": 80000.0},
+                   {"strike_lo": None, "strike_hi": None, "empty": True}]}   # empty, legend only
+    assert area_span(d) == 81000.0 - 55000.0                                  # not 81000 − 0
+    one = {"candles": [], "boxes": [{"strike_lo": 70000.0, "strike_hi": 70000.0}]}
+    assert area_span(one) == 7000.0
+    empty = {"candles": [], "boxes": [{"strike_lo": None, "strike_hi": None, "empty": True}]}
+    assert area_span(empty) is None

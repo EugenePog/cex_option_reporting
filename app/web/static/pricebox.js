@@ -151,10 +151,11 @@ async function renderPriceBoxes(){
   });
 
   // Height of the leg areas: 4% of the price span on screen (candles + box strikes).
-  const ySpan = (() => {
+  // build 26 (Analyze): d.area_span = that span from the real data (the Dashboard's size); empty boxes have no strikes
+  const ySpan = d.area_span || (() => {
     let lo = Infinity, hi = -Infinity;
     for (const c of d.candles) { lo = Math.min(lo, c.l); hi = Math.max(hi, c.h); }
-    for (const b of d.boxes) { lo = Math.min(lo, b.strike_lo); hi = Math.max(hi, b.strike_hi); }
+    for (const b of d.boxes) { if (b.empty) continue; lo = Math.min(lo, b.strike_lo); hi = Math.max(hi, b.strike_hi); }
     return hi > lo ? hi - lo : Math.abs(hi) * 0.1 || 1;
   })();
   const areaH = ySpan * 0.04;

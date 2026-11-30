@@ -54,10 +54,10 @@ app/
   ingestion/    collectors + schedulers -> bronze (incl. BTC-USD 1m index candles)
   pipelines/    bronze -> silver -> gold (Python / SQLAlchemy)
   domain/       pure logic (instruments, contract sizes, legs, strategy rules, boxes, alerts,
-                Black-76 pricing, metrics) — no I/O
+                Black-76 pricing, metrics, Analyze what-if) — no I/O
   db/           SQLAlchemy engine + ORM models per layer (models.py = bronze, models_core/silver/gold),
                 seed loader
-  web/          FastAPI app: Dashboard ①–⑥, Analyze Ⓐ, admin Box builder ⑦ + Settings; JSON report API
+  web/          FastAPI app: Dashboard ①–⑥, admin Analyze Ⓐ (what-if on ①), Box builder ⑦ + Settings; JSON API
   worker/       Telegram alerts for graph ① boxes
 config/         settings (env-driven, per-account credentials from <LABEL>_* env vars), logging
 migrations/     Alembic — single source of truth for schema

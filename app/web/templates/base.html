@@ -23,8 +23,8 @@ window.addEventListener("unhandledrejection", e => _showJsErr((e.reason && e.rea
     <span class="brand">CEX Option Reporting</span>
     <nav>
       <a href="/" class="{% block nav_dash %}{% endblock %}">Dashboard</a>
-      <a href="/analyze" class="{% block nav_analyze %}{% endblock %}">Analyze</a>
-      {% if user.is_admin %}<a href="/box-builder" class="{% block nav_box %}{% endblock %}">Box builder</a>
+      {% if user.is_admin %}<a href="/analyze" class="{% block nav_analyze %}{% endblock %}">Analyze</a>
+      <a href="/box-builder" class="{% block nav_box %}{% endblock %}">Box builder</a>
       <a href="/settings" class="{% block nav_settings %}{% endblock %}">Settings</a>{% endif %}
     </nav>
     <span class="spacer"></span>

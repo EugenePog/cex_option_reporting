@@ -1,152 +1,87 @@
 {% extends "base.html" %}
 {% block title %}Analyze · CEX Option Reporting{% endblock %}
 {% block nav_analyze %}active{% endblock %}
+{% block head %}<script src="/static/chartnav.js?v={{ asset_ver }}"></script>
+<script src="/static/chartfs.js?v={{ asset_ver }}"></script>
+<!-- build 26: graph ① is the Dashboard's own code (shared file), fed with the what-if data -->
+<script src="/static/pricebox.js?v={{ asset_ver }}"></script>
+<link rel="stylesheet" href="/static/analyze.css?v={{ asset_ver }}">{% endblock %}
 {% block body %}
 <h1 class="page">Analyze</h1>
-<p class="sub">Every stat recomputes as filters change — one filter-driven view over all closed positions. <span id="auto-refresh" class="muted"></span></p>
+<p class="sub">What-if on graph ①: virtual boxes, and virtual positions / Position hedged added to real boxes —
+  saved for this account and underlying, never mixed with the real data. <span id="auto-refresh" class="muted"></span></p>
 
 <div class="filters">
-  <div class="fld"><label>Symbol</label><select id="f-underlying"></select></div>
-  <div class="fld"><label>Strategy</label><select id="f-strategy"></select></div>
+  <div class="fld"><label>Underlying</label><select id="f-underlying"></select></div>
   <div class="fld"><label>Account</label><select id="f-subaccount"></select></div>
-  <div class="fld"><label>Date range</label>
-    <select id="f-period">
-      <option value="90d">Last 90 days</option><option value="30d">Last 30 days</option>
-      <option value="mtd">Month to date</option><option value="ytd">Year to date</option>
-      <option value="all" selected>All time</option>
-    </select></div>
-  <span class="spacer" style="flex:1"></span>
-  <div class="badge" id="deal-count" style="align-self:center">– deals</div>
 </div>
 
-<div class="kpis">
-  <div class="kpi"><div class="label">Net P&amp;L</div><div class="val" id="k-netpnl">–</div><div class="sub" id="k-return"></div></div>
-  <div class="kpi"><div class="label">Win rate</div><div class="val" id="k-winrate">–</div><div class="sub" id="k-wl"></div></div>
-  <div class="kpi"><div class="label">Avg win / loss</div><div class="val" id="k-avg">–</div><div class="sub" id="k-avgsub"></div></div>
-  <div class="kpi"><div class="label">Profit factor</div><div class="val" id="k-pf">–</div><div class="sub">gross win ÷ loss</div></div>
-  <div class="kpi"><div class="label">Max drawdown</div><div class="val" id="k-dd">–</div><div class="sub">peak-to-trough</div></div>
-</div>
-<p class="hint" id="usd-note" style="margin:-8px 0 14px;font-size:12px;color:var(--muted)"></p>
-
-<div class="grid cols-2">
-  <div class="card">
-    <h2>Strategy performance</h2><p class="hint">Key metrics per strategy — click a row to drill into deals.</p>
-    <table><thead><tr><th>Strategy</th><th>Deals</th><th>Win %</th><th>Net P&amp;L</th><th>Avg / deal</th><th>PF</th></tr></thead>
-    <tbody id="strat-body"></tbody></table>
+<div class="grid" style="margin-bottom:18px">
+  <div class="card" data-fs="c-pricebox">
+    <h2>① Price with strategy boxes — what-if</h2>
+    <p class="hint fs-hide">Click to switch a box on / off, double-click to show it alone (real boxes with nothing in the
+      period and new virtual boxes are listed too). The PnL panel, <b>Q</b> and the size cells add up the boxes
+      switched on; <b>editing needs exactly one box on</b> — it is then the box that changes. Press <b>+</b>: the
+      lines of the listed expiries and strikes appear (those in the chart's current time and price range — zoom /
+      move the chart to see more). Click an expiry's label: its strikes with the bid / ask of the put and the call
+      (per 1 <span class="an-coin">BTC</span>, in coin and USD now). A cell shows the size there — real + virtual, in coin (+ bought,
+      − sold); type a new total (0 closes a real position virtually). Virtual legs are drawn dotted from now to
+      their expiry, valued as if bought at the ask / sold at the bid now (no fees), and join the PnL panel;
+      <b>Q</b> = Position hedged, real + virtual. Click the selected expiry's label or anywhere outside the strike panel to go back to all expiries; <b>+</b> again
+      hides the lines.</p>
+    <div class="rpbar">
+      <label>Reporting period</label>
+      <select id="rp-pb">
+        <option value="all">All</option>
+        <option value="mtd">Month to date</option>
+        <option value="prevm">Previous month</option>
+        <option value="1m" selected>Last 1 month</option>
+        <option value="1w">Last 1 week</option>
+        <option value="manual">Manual input</option>
+      </select>
+      <label>From</label><input type="date" id="from-pb">
+      <label>Till</label><input type="date" id="till-pb">
+      <span class="rp-group"><label>Candles</label>
+      <select id="pb-bar" style="min-width:90px">
+        <option value="1h">1H</option>
+        <option value="4h">4H</option>
+        <option value="1d">1D (calendar)</option>
+        <option value="1do" selected>1D (option)</option>
+      </select>
+      <span id="pb-bar-range" class="bar-range"></span></span>
+      <span class="rp-group pnl-sw">
+        <label title="Open options counted from their entry: + premium received / − paid and − fees, each in USD at the index price of its trade; virtual legs at the bid / ask now (no fees)"><input type="checkbox" id="pb-prem" checked> Premiums &amp; fees (open)</label>
+        <label title="Realized PnL of the options closed in the period (and of closed parts of open ones): opening at the opening prices, closing and fees at the closing prices"><input type="checkbox" id="pb-real"> Realized (closed)</label>
+      </span>
+    </div>
+    <div class="an-bar">
+      <span class="an-lab">Boxes</span>
+      <span id="an-sel" class="an-sel" title="Switch boxes on / off in the legend of graph ①; double-click one there to show it alone"></span>
+      <button type="button" class="an-btn" id="an-new">New virtual box</button>
+      <button type="button" class="an-btn" id="an-edit" title="Rename / colour of the virtual box">✎</button>
+      <button type="button" class="an-btn danger" id="an-del" title="Delete the virtual box and its legs">Delete</button>
+      <span class="an-sep"></span>
+      <span id="an-qwrap" class="an-qwrap">
+        <label for="an-q" title="Position hedged: real (Box builder) + virtual — the coin held besides the options">Q</label>
+        <input id="an-q" class="an-q" inputmode="decimal" placeholder="not set" autocomplete="off">
+        <span class="an-coin muted"></span>
+        <span id="an-qnote" class="muted an-note"></span>
+      </span>
+      <button type="button" class="an-btn" id="an-clear" title="Remove the box's virtual legs (a real box: also its virtual Q)">Clear virtual</button>
+      <span class="an-grow"></span>
+      <span id="an-msg" class="an-msg"></span>
+      <button type="button" class="an-plus" id="an-plus" title="Show / hide the listed expiries and strikes">+</button>
+    </div>
+    <div class="an-form" id="an-form" hidden>
+      <label for="an-fname">Name</label><input id="an-fname" maxlength="64" autocomplete="off">
+      <label for="an-fcolor">Colour</label><input id="an-fcolor" type="color" value="#e2632a">
+      <span id="an-fqwrap"><label for="an-fq">Q</label><input id="an-fq" class="an-q" inputmode="decimal" placeholder="not set" autocomplete="off"></span>
+      <button type="button" class="an-btn primary" id="an-fsave">Create</button>
+      <button type="button" class="an-btn" id="an-fcancel">Cancel</button>
+    </div>
+    <p class="hint" id="pb-meta" style="margin-top:6px"></p>
+    <div id="c-pricebox" class="chart" style="height:640px"></div>
   </div>
-  <div class="card"><h2>Symbol performance</h2><p class="hint">Net P&amp;L by underlying.</p>
-    <div id="c-symbol" class="chart tall"></div></div>
 </div>
-
-<div class="card" id="deals-card" style="margin-top:18px;display:none">
-  <h2>Deals <span class="muted" id="deals-title"></span></h2>
-  <table><thead><tr><th>Instrument</th><th>Side</th><th>Close</th><th>Opened</th><th>Closed</th>
-    <th>Entry</th><th>Exit</th><th>Size</th><th>Realized (coin)</th><th>Realized (USD)</th><th>Hold d</th></tr></thead>
-  <tbody id="deals-body"></tbody></table>
-</div>
-
-<script>
-const state = { underlying:"", strategy:"", subaccount:"", period:"all" };
-
-// build 18: ONE account at a time (no "All accounts"; default = the first by name); the Symbol and
-// Strategy lists follow the chosen account (a selection the account doesn't have falls back to All).
-let FILTERS = null;
-function applyAccount(){
-  const f = FILTERS, ba = (f.by_account || {})[state.subaccount] || {};
-  const uls = ba.underlyings && ba.underlyings.length ? ba.underlyings : f.underlyings;
-  fillSelect(document.getElementById("f-underlying"), uls, {blank:"All symbols"});
-  if (!uls.includes(state.underlying)) state.underlying = "";
-  document.getElementById("f-underlying").value = state.underlying;
-  const sts = f.strategies.filter(x => String(x.subaccount_id) === state.subaccount);
-  fillSelect(document.getElementById("f-strategy"), sts, {value:"id",label:"name",blank:"All strategies"});
-  if (!sts.some(x => String(x.id) === state.strategy)) state.strategy = "";
-  document.getElementById("f-strategy").value = state.strategy;
-}
-async function boot(){
-  const f = await api("/filters"); if(!f) return;
-  FILTERS = f;
-  fillSelect(document.getElementById("f-subaccount"), f.accounts.map(a=>({id:a.id,name:a.label})), {value:"id",label:"name"});
-  state.subaccount = f.defaults && f.defaults.subaccount != null ? String(f.defaults.subaccount) : "";
-  document.getElementById("f-subaccount").value = state.subaccount;
-  applyAccount();
-  for (const [id,key] of [["f-underlying","underlying"],["f-strategy","strategy"],["f-subaccount","subaccount"],["f-period","period"]])
-    document.getElementById(id).onchange = e => { state[key]=e.target.value; if (key === "subaccount") applyAccount(); refresh(); };
-  refresh();
-  // build 19: redrawn at the pipeline cadence; an open deals list is reloaded too (no scrolling)
-  autoRefresh(f.refresh_seconds, async () => {
-    await refresh();
-    if (DEALS && document.getElementById("deals-card").style.display === "block")
-      await showDeals(DEALS.id, DEALS.name, true);
-  }, document.getElementById("auto-refresh"));
-}
-let DEALS = null;
-// build 25: amounts in USD (operation-time prices, as graph ①) and in the settlement coin
-const fmtC = (v, c) => v == null ? "" : (v > 0 ? "+" : v < 0 ? "−" : "") + String(+Math.abs(v).toFixed(6)) + (c ? " " + c : "");
-const coinLine = (v, c, mixed) => mixed ? `<span class="coinv">mixed coins</span>` : (v == null ? "" : `<span class="coinv">${fmtC(v, c)}</span>`);
-
-async function refresh(){
-  const d = await api("/analyze", state); if(!d) return;
-  const k = d.kpis;
-  document.getElementById("deal-count").textContent = (k.n_deals||0).toLocaleString()+" deals";
-  const net = document.getElementById("k-netpnl");
-  net.innerHTML = usdK(k.net_pnl) + coinLine(k.net_pnl_coin, k.coin, k.mixed_coins); net.className = "val "+signCls(k.net_pnl);
-  const nb = k.usd_basis || {}, nDay = nb["day rate"] || 0;
-  document.getElementById("usd-note").textContent = "USD at the price of each trade — premium and opening fees at the opening prices, " +
-    "buy-backs, settlement and their fees at the closing prices (as graph ① on the Dashboard)" +
-    (nDay ? ` · ${nDay} of ${k.n_deals} deals at the closing day's rate (no trade data)` : "") + ". Win rate, averages and profit factor on USD.";
-  document.getElementById("k-return").innerHTML = k.return_pct==null?"":`<span class="${signCls(k.return_pct)}">${pct(k.return_pct)} return</span>`;
-  document.getElementById("k-winrate").textContent = k.win_rate==null?"–":(k.win_rate*100).toFixed(1)+"%";
-  const wins = Math.round((k.win_rate||0)*(k.n_deals||0));
-  document.getElementById("k-wl").textContent = `${wins} W / ${(k.n_deals||0)-wins} L`;
-  const ratio = (k.avg_win!=null && k.avg_loss) ? (k.avg_win/Math.abs(k.avg_loss)) : null;
-  document.getElementById("k-avg").textContent = ratio==null?"–":ratio.toFixed(2)+"×";
-  document.getElementById("k-avgsub").textContent =
-    (k.avg_win!=null?usdK(k.avg_win):"–")+" vs "+(k.avg_loss!=null?usdK(k.avg_loss):"–") +
-    (k.coin && (k.avg_win_coin!=null || k.avg_loss_coin!=null)
-      ? ` · ${k.avg_win_coin!=null?fmtC(k.avg_win_coin):"–"} vs ${k.avg_loss_coin!=null?fmtC(k.avg_loss_coin):"–"} ${k.coin}` : "");
-  document.getElementById("k-pf").textContent = k.profit_factor==null?"–":k.profit_factor.toFixed(2);
-  const dd = document.getElementById("k-dd");
-  dd.textContent = k.max_drawdown_pct==null?"–":"−"+k.max_drawdown_pct.toFixed(1)+"%"; dd.className="val neg";
-
-  // strategy table
-  const tb = document.getElementById("strat-body"); tb.innerHTML="";
-  for (const r of d.strategies){
-    const tr=document.createElement("tr"); tr.onclick=()=>showDeals(r.strategy_id, r.name);
-    tr.innerHTML = `<td><span class="dot" style="background:${r.color||'#888'}"></span>${r.name}</td>
-      <td>${r.n_deals}</td><td>${r.win_rate==null?'–':(r.win_rate*100).toFixed(0)+'%'}</td>
-      <td class="${signCls(r.net_pnl)}">${usdK(r.net_pnl)}<small class="coinv">${fmtC(r.net_pnl_coin, r.coin)}</small></td>
-      <td>${r.avg_pnl_per_deal==null?'–':usdK(r.avg_pnl_per_deal)}<small class="coinv">${fmtC(r.avg_pnl_per_deal_coin, r.coin)}</small></td>
-      <td>${r.profit_factor==null?'–':r.profit_factor.toFixed(2)}</td>`;
-    tb.appendChild(tr);
-  }
-  // symbol bars
-  const syms = d.symbols;
-  Plotly.newPlot("c-symbol", [{
-    type:"bar", orientation:"h", y:syms.map(s=>s.underlying), x:syms.map(s=>s.net_pnl),
-    marker:{color: syms.map(s=>s.net_pnl>=0?COL.blue:COL.red)},
-    customdata: syms.map(s => s.coin ? fmtC(s.net_pnl_coin, s.coin) : "mixed coins"),
-    hovertemplate:"%{y}<br>net %{x:$,.0f} · %{customdata}<extra></extra>"
-  }], layout({ xaxis:{title:"Net P&L (USD)"}, yaxis:{type:"category",autorange:"reversed"},
-    showlegend:false, margin:{l:70,r:16,t:10,b:36} }), CFG);
-}
-
-async function showDeals(strategyId, name, quiet){
-  DEALS = {id: strategyId, name};
-  const d = await api("/deals", {...state, strategy: strategyId}); if(!d) return;
-  document.getElementById("deals-card").style.display="block";
-  document.getElementById("deals-title").textContent = "· "+name;
-  const tb=document.getElementById("deals-body"); tb.innerHTML="";
-  for (const r of d.deals){
-    const tr=document.createElement("tr");
-    tr.innerHTML = `<td>${r.inst_id}</td><td>${r.side||''}</td><td>${r.close_type||''}</td>
-      <td>${(r.opened_at||'').slice(0,10)}</td><td>${(r.closed_at||'').slice(0,10)}</td>
-      <td>${r.entry_px}</td><td>${r.exit_px}</td><td>${r.size}</td>
-      <td class="${signCls(r.realized_pnl)}">${fmtC(r.realized_pnl, r.coin)}</td>
-      <td class="${signCls(r.realized_pnl_usd)}" title="${r.usd_basis === 'trades' ? 'at the prices of the trades' : "at the closing day's rate (no trade data)"}">${r.realized_pnl_usd==null?'–':usd(r.realized_pnl_usd, 2)}${r.usd_basis === 'trades' ? '' : ' *'}</td><td>${r.hold_days??''}</td>`;
-    tb.appendChild(tr);
-  }
-  if (!quiet) document.getElementById("deals-card").scrollIntoView({behavior:"smooth"});
-}
-boot();
-</script>
+<script src="/static/analyze.js?v={{ asset_ver }}"></script>
 {% endblock %}

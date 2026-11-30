@@ -1,0 +1,89 @@
+/* Analyze tab (build 26): box bar, virtual box form, the "+" chain labels and the strike panel */
+.an-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin:0 0 8px;font-size:12px;
+  padding:8px 10px;background:var(--panel2);border:1px solid var(--border);border-radius:10px}
+.an-bar label,.an-form label{color:var(--muted);letter-spacing:.4px}
+.an-lab{color:var(--muted);letter-spacing:.4px}
+.an-sel{min-width:180px;max-width:340px;padding:5px 10px;border:1px solid var(--border);border-radius:8px;
+  background:var(--panel);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.an-sel.many{color:#cfd6e0}
+.an-sel.none{color:var(--muted)}
+.an-qwrap{display:inline-flex;align-items:center;gap:8px}
+/* build 26: editing needs exactly one box switched on in the legend — otherwise greyed (hover says why) */
+.an-btn.an-off,.an-btn.an-off:hover{opacity:.4;cursor:not-allowed;background:transparent;border-color:#333b47}
+/* view only (several boxes / none on): no input look — dashed outline / plain text; a click says why */
+.an-q.an-off{color:var(--muted);background:transparent;border-style:dashed;cursor:not-allowed;box-shadow:none}
+.an-q.an-off:focus{outline:none}
+.an-msg.warn{color:#fbbf24}
+.an-bar .an-q,.an-form .an-q{min-width:auto;width:90px;padding:5px 8px;font-size:12.5px;text-align:right}
+.an-bar .an-note{font-size:11.5px}
+.an-sep{width:1px;height:22px;background:var(--border);margin:0 4px}
+.an-grow{flex:1}
+.an-btn{background:transparent;color:var(--text);border:1px solid #333b47;border-radius:7px;padding:5px 10px;
+  font-size:12px;cursor:pointer;white-space:nowrap}
+.an-btn:hover:not(:disabled){border-color:#4a5566;background:#222833}
+.an-btn.primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:700}
+.an-btn.danger{color:#f3a3a3}
+.an-btn.danger:hover:not(:disabled){border-color:#7a2d2d;background:#2a1416}
+.an-plus{width:34px;height:28px;border-radius:7px;border:1px solid #c9ced6;background:#eef1f5;color:#2563eb;
+  font:800 20px/24px -apple-system,Segoe UI,Roboto,sans-serif;cursor:pointer;padding:0}
+.an-plus.on{background:#2563eb;color:#fff;border-color:#2563eb}
+.an-msg{font-size:12px;color:#9fd08a;max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.an-msg.err{color:#f87171}
+/* the message takes the room left of "+" and is cut (full text on hover) — it never pushes "+" to a new row */
+.an-bar .an-msg{flex:1 1 0;min-width:0;max-width:none;text-align:right}
+.an-bar .an-grow{flex:0 0 0}
+.an-form{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin:-2px 0 8px;font-size:12px;
+  padding:8px 10px;border:1px dashed #3a4250;border-radius:10px}
+.an-form[hidden]{display:none}
+.an-form input{min-width:auto;padding:5px 8px;font-size:12.5px}
+.an-form #an-fname{width:220px}
+.an-form input[type=color]{width:40px;height:28px;padding:2px}
+
+/* over the chart (inside ChartNav's host): nothing catches the mouse but labels and the panel */
+.an-layer{position:absolute;pointer-events:none;z-index:4;display:none}
+.an-labels{position:absolute;inset:0}
+.an-lead{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
+.an-lead line{stroke:#a7adb6;stroke-width:1}
+.an-exp{position:absolute;pointer-events:auto;width:64px;padding:2px 0 3px;border:1px solid #7d838c;border-radius:2px;
+  background:#a3a8af;color:#111;font:11px/13px -apple-system,Segoe UI,Roboto,sans-serif;cursor:pointer;
+  display:flex;flex-direction:column;align-items:center;box-shadow:0 1px 3px rgba(0,0,0,.4)}
+.an-exp b{font-weight:700}
+.an-exp:hover{background:#c3c7cd}
+.an-exp.sel{background:#d9dde2;border-color:#f2f4f7}
+.an-panel{position:absolute;inset:0;pointer-events:none}
+.an-panel>*{pointer-events:auto}
+.an-col{position:absolute;border-radius:2px}
+.an-col.put{background:linear-gradient(to bottom,rgba(250,250,253,.96),rgba(203,190,238,.95) 55%,rgba(122,96,196,.95))}
+.an-col.call{background:linear-gradient(to bottom,rgba(165,163,92,.96),rgba(222,221,180,.95) 45%,rgba(250,250,246,.96))}
+.an-head{position:absolute;top:0;left:0;right:0;text-align:center;color:#111;
+  font:600 20px/28px -apple-system,Segoe UI,Roboto,sans-serif}
+.an-strike{position:absolute;display:flex;align-items:baseline;gap:5px;padding:1px 5px;border-radius:3px;
+  color:#e6edf7;font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.an-strike span{color:#aab2bf;font-size:10px}
+.an-strike.has{background:#000;outline:1px solid #3a414c}
+.an-cell{position:absolute;height:30px;display:flex;align-items:center;justify-content:center;gap:4px;
+  font-variant-numeric:tabular-nums}
+.an-cell.empty{display:none}
+.an-px{display:flex;flex-direction:column;width:52px;color:#111;line-height:12px}
+.an-px.b{align-items:flex-end}
+.an-px.a{align-items:flex-start}
+.an-px i{font-style:normal;font-size:11px}
+.an-px small{font-size:9.5px;color:#3d4450}
+.an-qty{min-width:auto;width:48px;height:22px;padding:0 3px;border-radius:2px;border:1px solid #6b7280;
+  background:#fff;color:#111;font-size:12px;font-weight:700;text-align:center}
+.an-qty.pos{color:#15803d}
+.an-qty.neg{color:#dc2626}
+.an-qty:focus{outline:2px solid #2563eb;outline-offset:0}
+.an-cell.real .an-qty{border-color:#111;box-shadow:inset 0 0 0 1px #111}
+.an-qty.an-ro{display:flex;align-items:center;justify-content:center;border:0;background:transparent;
+  box-shadow:none!important;cursor:not-allowed;user-select:none}
+.an-qty.an-ro:not(.pos):not(.neg){color:#6b7280;font-weight:400}
+.an-ro-tag{display:inline-block;vertical-align:4px;margin-left:6px;padding:0 6px;border-radius:3px;
+  background:#f59e0b;color:#111;font:700 10px/16px -apple-system,Segoe UI,Roboto,sans-serif;
+  letter-spacing:.5px;text-transform:uppercase;cursor:help}
+.an-panel.flash .an-ro-tag{animation:an-flash .9s ease-out}
+@keyframes an-flash{0%,40%{background:#fde68a;box-shadow:0 0 0 4px rgba(245,158,11,.55)}100%{box-shadow:0 0 0 0 rgba(245,158,11,0)}}
+.an-info{position:absolute;color:#2b313b;font-size:10px;line-height:13px;text-align:center;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;pointer-events:none!important;background:rgba(246,247,249,.97);
+  border-radius:2px;padding:0 4px}
+.an-panel.left .an-strike{justify-content:flex-end}

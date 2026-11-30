@@ -1,12 +1,14 @@
-"""JSON report endpoints backing the dashboard reports and the Analyze tab.
+"""JSON report endpoints backing the Dashboard reports.
 
 All queries are scoped to the current user's subaccounts (admin => all). See
 REPORT_GOLD_ATTRIBUTE_MAPPING.md for the column→visual mapping this implements.
 The Dashboard reads current/aggregate gold — graph ① "Price with strategy boxes" (/price-boxes)
 reads gold.index_candle + gold.box_shape + gold.position_leg, and /price-candles (build 9) more
-index candles while the chart is dragged / zoomed past them; the Analyze tab recomputes from
-gold.deal_ledger so it responds live to filters (the precomputed perf tables are used for
-fixed-period admin views).
+index candles while the chart is dragged / zoomed past them.
+
+build 26: the old Analyze endpoints (/analyze, /deals — KPIs and deals from gold.deal_ledger) are
+gone; the Analyze tab is now an admin what-if on graph ① (app/web/admin/analyze.py), which reuses
+price_boxes() below.
 """
 from __future__ import annotations
 
@@ -49,7 +51,6 @@ from app.domain.boxes import (
 from app.domain.hedge import OptionLeg, hedge_profile
 from app.domain.hedge import payoff as leg_payoff   # `payoff` is graph ③'s endpoint
 from app.domain.leg_cash import PremiumSpan, leg_end, premium_per_day
-from app.domain.metrics import deal_metrics, equity_metrics
 from app.domain.instruments import OPTION_SETTLE_UTC as OKX_SETTLE_UTC  # 08:00 UTC on expiry day
 from app.domain.pricing import black76_price, payoff_intrinsic
 from app.web.accounts import (
@@ -94,17 +95,6 @@ def _date_bounds(frm: str | None, till: str | None):
     lo = datetime.combine(fd, time.min, tzinfo=timezone.utc) if fd else None
     hi = datetime.combine(td, time.max, tzinfo=timezone.utc) if td else None
     return fd, td, lo, hi
-
-
-def _period_start(period: str, today: date) -> date | None:
-    if period == "mtd":
-        return today.replace(day=1)
-    if period == "ytd":
-        return today.replace(month=1, day=1)
-    if period.endswith("d") and period[:-1].isdigit():
-        from datetime import timedelta
-        return today - timedelta(days=int(period[:-1]))
-    return None  # 'all'
 
 
 def _available(s, ts_col, ts_where, date_col, date_where) -> list[str | None]:
@@ -931,124 +921,3 @@ def payoff(underlying: str | None = None, expiry: str | None = None,
             "realized_usd": (round(realized_usd, 2) if realized_usd is not None else None),
             "expiry": chosen.isoformat() if chosen else None,
             "expiries": [e.isoformat() for e in expiries]}
-
-
-# Ⓐ Analyze tab (live recompute from deal ledger) -------------------------- #
-@router.get("/analyze")
-def analyze(period: str = "all", underlying: str | None = None, strategy: int | None = None,
-            subaccount: int | None = None, user: CurrentUser = Depends(get_current_user)) -> dict:
-    subs = _subs(user, subaccount)
-    start = _period_start(period, datetime.now(timezone.utc).date())
-    with SessionLocal() as s:
-        q = select(DealLedger).where(DealLedger.subaccount_id.in_(subs))
-        if underlying:
-            q = q.where(DealLedger.underlying == underlying)
-        if strategy is not None:
-            q = q.where(DealLedger.strategy_id == strategy)
-        deals = s.execute(q).scalars().all()
-        strat_meta = {sid: (name, color) for sid, name, color in s.execute(
-            select(Strategy.id, Strategy.name, Strategy.color).where(
-                Strategy.subaccount_id.in_(subs)))}
-        eq_rows = s.execute(
-            select(BalanceTimeseries.captured_at, func.sum(BalanceTimeseries.equity_usd))
-            .where(BalanceTimeseries.subaccount_id.in_(subs))
-            .group_by(BalanceTimeseries.captured_at).order_by(BalanceTimeseries.captured_at)
-        ).all()
-
-    if start is not None:
-        deals = [d for d in deals if d.closed_at and d.closed_at.date() >= start]
-        eq_rows = [(t, v) for t, v in eq_rows if t.date() >= start]
-
-    # build 25: every amount in USD (gold deal_ledger.realized_pnl_usd — operation-time prices, as
-    # graph ①) AND in the settlement coin (OKX realizedPnl); metrics (win rate, averages, profit
-    # factor) on USD. Before, the coin values were shown as if they were USD.
-    dm = deal_metrics([_f(d.realized_pnl_usd) for d in deals])
-    em = equity_metrics([_f(v) for _, v in eq_rows])
-    coin_k = _coin_metrics(deals)
-    basis: dict[str, int] = defaultdict(int)
-    for d in deals:
-        basis[d.usd_basis or "day rate"] += 1
-    kpis = {"net_pnl": dm.net_pnl, "return_pct": em.return_pct, "win_rate": dm.win_rate,
-            "n_deals": dm.n_deals, "avg_win": dm.avg_win, "avg_loss": dm.avg_loss,
-            "profit_factor": dm.profit_factor, "max_drawdown_pct": em.max_drawdown_pct,
-            **coin_k, "usd_basis": dict(basis)}
-
-    by_strat: dict[int, list] = defaultdict(list)
-    by_symbol: dict[str, list] = defaultdict(list)
-    for d in deals:
-        by_strat[d.strategy_id].append(d)
-        by_symbol[d.underlying or "?"].append(d)
-
-    strategies = []
-    for sid, ds in by_strat.items():
-        m = deal_metrics([_f(d.realized_pnl_usd) for d in ds])
-        name, color = strat_meta.get(sid, ("(unassigned)", None))
-        c = _coin_metrics(ds)
-        strategies.append({"strategy_id": sid, "name": name, "color": color,
-                           "n_deals": m.n_deals, "win_rate": m.win_rate, "net_pnl": m.net_pnl,
-                           "avg_pnl_per_deal": m.avg_pnl_per_deal,
-                           "profit_factor": m.profit_factor, "coin": c["coin"],
-                           "net_pnl_coin": c["net_pnl_coin"],
-                           "avg_pnl_per_deal_coin": c["avg_pnl_per_deal_coin"]})
-    strategies.sort(key=lambda r: r["net_pnl"], reverse=True)
-
-    symbols = []
-    for uly, ds in by_symbol.items():
-        m = deal_metrics([_f(d.realized_pnl_usd) for d in ds])
-        c = _coin_metrics(ds)
-        symbols.append({"underlying": uly, "net_pnl": m.net_pnl, "n_deals": m.n_deals,
-                        "win_rate": m.win_rate, "profit_factor": m.profit_factor,
-                        "coin": c["coin"], "net_pnl_coin": c["net_pnl_coin"]})
-    symbols.sort(key=lambda r: r["net_pnl"], reverse=True)
-
-    return {"kpis": kpis, "strategies": strategies, "symbols": symbols}
-
-
-def _coin_of(underlying: str | None) -> str | None:
-    return underlying.split("-")[0] if underlying else None
-
-
-def _coin_metrics(deals) -> dict:
-    """build 25 — the coin side of a set of deals (OKX realizedPnl): net, average win / loss / per
-    deal, in the deals' settlement coin; all None when the deals settle in more than one coin."""
-    coins = {_coin_of(d.underlying) for d in deals}
-    if len(coins) != 1 or None in coins:
-        return {"coin": None, "net_pnl_coin": None, "avg_win_coin": None, "avg_loss_coin": None,
-                "avg_pnl_per_deal_coin": None, "mixed_coins": len(coins) > 1}
-    m = deal_metrics([_f(d.realized_pnl) for d in deals])
-    return {"coin": coins.pop(), "net_pnl_coin": m.net_pnl, "avg_win_coin": m.avg_win,
-            "avg_loss_coin": m.avg_loss, "avg_pnl_per_deal_coin": m.avg_pnl_per_deal,
-            "mixed_coins": False}
-
-
-@router.get("/deals")
-def deals(period: str = "all", underlying: str | None = None, strategy: int | None = None,
-          subaccount: int | None = None, limit: int = 200,
-          user: CurrentUser = Depends(get_current_user)) -> dict:
-    subs = _subs(user, subaccount)
-    start = _period_start(period, datetime.now(timezone.utc).date())
-    with SessionLocal() as s:
-        q = select(DealLedger).where(DealLedger.subaccount_id.in_(subs))
-        if underlying:
-            q = q.where(DealLedger.underlying == underlying)
-        if strategy is not None:
-            q = q.where(DealLedger.strategy_id == strategy)
-        q = q.order_by(DealLedger.closed_at.desc()).limit(limit)
-        rows = s.execute(q).scalars().all()
-    out = []
-    for d in rows:
-        if start and d.closed_at and d.closed_at.date() < start:
-            continue
-        out.append({
-            "inst_id": d.inst_id, "underlying": d.underlying, "opt_type": d.opt_type,
-            "strike": _f(d.strike), "expiry": d.expiry.isoformat() if d.expiry else None,
-            "side": d.side, "close_type": d.close_type,
-            "opened_at": d.opened_at.isoformat() if d.opened_at else None,
-            "closed_at": d.closed_at.isoformat() if d.closed_at else None,
-            "entry_px": _f(d.entry_px), "exit_px": _f(d.exit_px), "size": _f(d.size),
-            "fee": _f(d.fee), "realized_pnl": _f(d.realized_pnl), "hold_days": d.hold_days,
-            # build 25: + USD at operation-time prices (as graph ①) and the coin
-            "realized_pnl_usd": _num(d.realized_pnl_usd), "fees_usd": _num(d.fees_usd),
-            "usd_basis": d.usd_basis, "coin": _coin_of(d.underlying),
-        })
-    return {"deals": out}

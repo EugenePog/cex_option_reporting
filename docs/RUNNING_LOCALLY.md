@@ -183,8 +183,8 @@ make web                 # uvicorn app.web.main:app --reload  →  http://localh
 
 Open http://localhost:8000, sign in, and you'll see the **Dashboard** (graphs ①–⑥: ① price with
 strategy boxes, ② equity & daily P&L (②b in-kind), ③ payoff, ④ strike×expiry map, ⑤ greeks term
-structure, ⑥ maturity ladder) and the **Analyze** tab (Ⓐ: filter-driven KPIs, strategy table, symbol
-bars, deal drill-down). The Underlying / Account selectors open on the values the graphs use (the
+structure, ⑥ maturity ladder) and — for admins — the **Analyze** tab (Ⓐ, build 26: a what-if on
+graph ① with virtual boxes / positions, see 10u). The Underlying / Account selectors open on the values the graphs use (the
 underlying with the most legs; your only account, or all accounts). A `client` user sees only their
 own subaccounts; an `admin` sees all.
 
@@ -640,6 +640,41 @@ pm2 restart pipeline web     # the next run recomputes deal_ledger, pnl_daily, a
   P&L in coin and USD. **Analyze**: every amount in USD and coin; win rate / averages / profit
   factor on USD; the note under the KPIs says how many deals used the day rate.
 - Check: `select usd_basis, count(*), round(sum(realized_pnl_usd), 2), round(sum(realized_pnl), 6) from gold.deal_ledger group by 1;`
+
+### 10u. Analyze = admin what-if on graph ① (build 26, migration 0032)
+
+```bash
+make migrate                 # 0032: core.virtual_box, core.virtual_leg
+pm2 restart web              # the pipeline, collectors and worker are unchanged
+```
+
+- **Admin only**: the Analyze link shows for admins; a client opening `/analyze` lands on the
+  Dashboard, the API answers 403. The old KPI / deals tab and `/api/analyze`, `/api/deals` are gone.
+- The page is graph ① of the Dashboard (same code — `static/pricebox.js`). **The legend selects the
+  boxes** as on the Dashboard (click = on / off, double-click = only that box): the PnL panel, **Q**
+  and the size cells add up the boxes switched on. **Editing needs exactly one box on** — then the
+  bar's **Q** (Position hedged: real + virtual), ✎ / *Delete* (virtual boxes), *Clear virtual* and
+  the size cells change that box. With several (or none) on, the panel is **view only**: the cells
+  show the sums as plain text (no input to type into) under *VIEW ONLY* tags on the Put / Call
+  heads, Q has a dashed outline, the buttons are greyed — and a click on any of them says why (an
+  amber note in the bar). The legend
+  also lists virtual boxes without legs and the account's real boxes with nothing in the period
+  (those start switched off). *New virtual box* (name, colour, Q) shows the new box alone.
+- **+** reads the OKX public option chain (no API key; the web server needs outbound HTTPS to
+  `www.okx.com`): the expiries and strikes of the chart's current time / price range are drawn;
+  zoom / move the chart for more. A click on an expiry label opens its strikes: Put / Call
+  `bid [size] ask` per 1 BTC, in BTC and USD now. Type a size in BTC (+ buy / − sell, steps of
+  0.01): the leg is drawn dotted from now to its expiry and added to the PnL panel (premium at the
+  bid / ask now, no fees). On a real box the cell shows real + virtual — typing 0 closes a real
+  position virtually. **Back** to all expiries: click the selected expiry's label, anywhere outside the
+  panel (on the chart — not the legend / chart tools — or anywhere else on the page) or Esc; **+**
+  again hides the lines.
+- What-ifs are saved per account × underlying in `core.virtual_box` / `core.virtual_leg`; nothing
+  else reads them (Dashboard, alerts, pipeline). They start "now" at every redraw.
+- Check: `select b.id, b.strategy_id, b.name, b.hedged_qty, count(l.id) from core.virtual_box b
+  left join core.virtual_leg l on l.virtual_box_id = b.id group by 1 order by 1;`
+- OKX unreachable: the "+" panel shows *OKX option chain unavailable*; the graph still draws (virtual
+  legs without a premium).
 
 ---
 

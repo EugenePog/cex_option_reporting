@@ -52,6 +52,7 @@ from app.domain.hedge import OptionLeg, hedge_profile
 from app.domain.hedge import payoff as leg_payoff
 from app.domain.instruments import expires_at as expiry_moment
 from app.domain.instruments import parse_inst_id
+from app.domain.leg_cash import premium_left, whole_days
 from app.domain.virtual import (
     VirtualInputError,
     chain_expiries,
@@ -136,6 +137,36 @@ def _iso(v: datetime | None) -> str | None:
 
 def _num(v) -> float | None:
     return float(v) if v is not None else None
+
+
+def merge_premium(p: dict | None, cash: list[tuple[float | None, float | None]], now: datetime,
+                  end: datetime) -> dict:
+    """build 27 — a box's premium for graph ①'s hover (`premium` of reports.price_boxes, or None
+    for a virtual box) + its virtual legs, priced as if opened now (`cash` = their (coin, USD) at
+    the bid sold / ask bought, None = no price): the sums add up, the box runs from min(start, now)
+    to max(end, their expiry) and its per day of the days left (premium_left) is recomputed.
+    `virtual_coin` / `virtual_usd` = the virtual part, for the hover; a virtual leg without a price
+    counts in `n_missing`, and the USD sum is None when a priced one has no USD (no index)."""
+    p = dict(p or {})
+    have = [(c, u) for c, u in cash if c is not None]
+    vc = sum(c for c, _ in have) if have else None
+    vu = sum(u for _, u in have) if have and all(u is not None for _, u in have) else None
+    rc, ru = p.get("coin"), p.get("usd")
+    coin = None if rc is None and vc is None else (rc or 0.0) + (vc or 0.0)
+    usd = (None if (ru is None and vu is None) or (vc is not None and vu is None)
+           else (ru or 0.0) + (vu or 0.0))
+    start = min(t for t in (_parse_iso(p.get("start")), now) if t is not None)
+    stop = max(t for t in (_parse_iso(p.get("end")), end) if t is not None)
+    days = (stop - start).total_seconds() / 86400 if stop > start else None
+    n = whole_days(days) if days else None                    # build 31: ÷ whole days
+    out = {**p, "coin": coin, "usd": usd, "start": start, "end": stop, "days": days,
+           "per_days": n,
+           "coin_per_day": coin / n if coin is not None and n else None,
+           "usd_per_day": usd / n if usd is not None and n else None,
+           "n_missing": (p.get("n_missing") or 0) + len(cash) - len(have),
+           "virtual_coin": vc, "virtual_usd": vu, "n_virtual": len(cash)}
+    out.update(premium_left(out, now))
+    return {**out, "start": _iso(start), "end": _iso(stop)}
 
 
 def _parse_iso(v: str | None) -> datetime | None:
@@ -267,6 +298,7 @@ def _empty_box(key: int, ref: str, sub_id: int, strategy_id: int | None, name: s
             "start_off": not virtual, "n_legs": 0, "n_open_legs": 0, "coin": coin,
             "strike_lo": None, "strike_hi": None, "started_at": None, "ends_at": None,
             "split": None, "label": "", "size_coin": None, "premium": None, "pnl": None,
+            "split_open": None, "n_closed_legs": 0, "n_stale_legs": 0,            # build 28
             "net_pnl_usd": None, "n_virtual": 0}
 
 
@@ -335,6 +367,7 @@ def merge_virtual(base: dict, items: list[dict], quotes: tuple | None, ct_val: f
                     "size_coin": size, "size_contracts": None, "coin": coin,
                     "label": f"{size:g} {coin or ''}".strip(),
                     "split": split_add(None, olegs), "net_pnl_usd": None,
+                    "split_open": split_add(None, olegs), "n_closed_legs": 0, "n_stale_legs": 0,
                     "premium": None, "pnl": None, "n_virtual": len(vls)})
         elif vls:                                      # a real box in the graph: widen it
             b = next(x for x in boxes if x["key"] == key)
@@ -344,6 +377,7 @@ def merge_virtual(base: dict, items: list[dict], quotes: tuple | None, ct_val: f
             b["n_legs"] += len(vls)
             b["n_open_legs"] += len(vls)
             b["split"] = split_add(b.get("split"), olegs)
+            b["split_open"] = split_add(b.get("split_open"), olegs)   # build 28: virtual = open
             if b.get("size_coin") is not None:
                 b["size_coin"] += sum(abs(float(lg["qty"])) for lg in vls)
                 b["label"] = f"{b['size_coin']:g} {b.get('coin') or coin or ''}".strip()
@@ -371,6 +405,10 @@ def merge_virtual(base: dict, items: list[dict], quotes: tuple | None, ct_val: f
                           "side": "long" if ol.size > 0 else "short", "size_coin": q,
                           "expires_at": _iso(lg["expires_at"]), "open_cash_usd": c_usd,
                           "cash_source": "virtual", "virtual": True})
+        if vls:                                        # build 27: hover premium, per day left
+            b = next(x for x in boxes if x["key"] == key)
+            vcash = [(x["cash_coin"], x["cash_usd"]) for x in legs[-len(vls):]]
+            b["premium"] = merge_premium(b.get("premium"), vcash, now, end)
         if s0 is not None:
             cur = hboxes.get(key)
             entry = dict(cur) if cur else {"qty": None, "open_cash": 0.0, "entry_shift": 0.0,

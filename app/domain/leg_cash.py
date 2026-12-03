@@ -42,6 +42,7 @@ Without trade data (summary source) a traded close keeps the WHOLE fee at the cl
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -73,6 +74,12 @@ class LegCash:
     close_coin: float | None = None     # build 24: closing trades + settlement + their fees, coin
     close_usd: float | None = None      # ... USD at the closing prices (expiry: settlement price)
     fee_usd: float | None = None        # build 25: all fees of the leg, USD at their operations' prices
+    # build 28: the fees inside premium_* (opening trades) and close_* (the rest), coin and USD at
+    # their trades' prices; − = paid. premium_coin − premium_fee_coin = the premium alone, etc.
+    premium_fee_coin: float | None = None
+    premium_fee_usd: float | None = None
+    close_fee_coin: float | None = None
+    close_fee_usd: float | None = None
 
 
 @dataclass(frozen=True)
@@ -148,17 +155,40 @@ def premium_net(events: Iterable[CashEvent]) -> tuple[float, float, float, float
     converted to coin at the event's price."""
     p_coin = p_usd = c_coin = c_usd = fees_usd = 0.0
     for e in events:
-        if e.fee_usd is not None:
-            fee_coin, fee_usd = (e.fee_usd / e.px if e.px else 0.0), e.fee_usd
-        else:
-            fee_coin, fee_usd = e.fee, e.fee * (e.px or 0.0)
+        fee_coin, fee_usd = _fee(e)
         fees_usd += fee_usd
         coin, usd = e.cash + fee_coin, e.cash * (e.px or 0.0) + fee_usd
-        if e.qty > TOL and not e.settle:
+        if _opening(e):
             p_coin, p_usd = p_coin + coin, p_usd + usd
         else:
             c_coin, c_usd = c_coin + coin, c_usd + usd
     return p_coin, p_usd, c_coin, c_usd, fees_usd
+
+
+def _fee(e: CashEvent) -> tuple[float, float]:
+    """An event's fee in coin and in USD at its price (a stablecoin fee → coin at that price)."""
+    if e.fee_usd is not None:
+        return (e.fee_usd / e.px if e.px else 0.0), e.fee_usd
+    return e.fee, e.fee * (e.px or 0.0)
+
+
+def _opening(e: CashEvent) -> bool:
+    """Does the event open or add to the position (premium side) — else it is closing?"""
+    return e.qty > TOL and not e.settle
+
+
+def fee_split(events: Iterable[CashEvent]) -> tuple[float, float, float, float]:
+    """build 28 — the fees inside premium_net's two sides: (opening coin, opening USD, closing
+    coin, closing USD), USD at each trade's price; − = paid. Graph ①'s box hover shows them as
+    their own line, the premium and the closing side without them."""
+    oc = ou = cc = cu = 0.0
+    for e in events:
+        fc, fu = _fee(e)
+        if _opening(e):
+            oc, ou = oc + fc, ou + fu
+        else:
+            cc, cu = cc + fc, cu + fu
+    return oc, ou, cc, cu
 
 
 def fill_events(fills: Iterable[Fill], side: str | None, ct_val: float,
@@ -258,10 +288,21 @@ def leg_end(status: str | None, expires_at: datetime | None, closed_at: datetime
     return closed_at or last_seen_at or expires_at
 
 
+def whole_days(days: float | None) -> int | None:
+    """build 31 — the days a per-day figure divides by: whole days, rounded UP, at least 1
+    (0.68 → 1, 1.0 → 1, 2.998 → 3, 3.02 → 4), so a part of a day counts as a day and the per-day
+    amount never exceeds the amount itself. A hair over a whole number (float noise, < 0.1 s)
+    does not add a day."""
+    if days is None:
+        return None
+    return max(1, math.ceil(days - 1e-6))
+
+
 def premium_per_day(legs: Iterable[PremiumSpan]) -> dict:
     """build 23 — premium − fees of one leg or a box of legs, its duration in days (earliest
     opening → latest end) and premium − fees per day, in coin and USD. Legs without a premium are
-    counted in `n_missing` (their dates still count)."""
+    counted in `n_missing` (their dates still count). build 31: per day = ÷ whole days
+    (`per_days` = whole_days(days)); `days` stays the exact duration."""
     legs = list(legs)
     have = [x for x in legs if x.coin is not None]
     starts = [x.start for x in legs if x.start is not None]
@@ -270,10 +311,26 @@ def premium_per_day(legs: Iterable[PremiumSpan]) -> dict:
     days = (end - start).total_seconds() / 86400 if start and end and end > start else None
     coin = sum(x.coin for x in have) if have else None
     usd = sum(x.usd or 0.0 for x in have) if have else None
-    return {"coin": coin, "usd": usd, "start": start, "end": end, "days": days,
-            "coin_per_day": coin / days if coin is not None and days else None,
-            "usd_per_day": usd / days if usd is not None and days else None,
+    n = whole_days(days) if days else None
+    return {"coin": coin, "usd": usd, "start": start, "end": end, "days": days, "per_days": n,
+            "coin_per_day": coin / n if coin is not None and n else None,
+            "usd_per_day": usd / n if usd is not None and n else None,
             "n_missing": len(legs) - len(have)}
+
+
+def premium_left(p: dict, now: datetime) -> dict:
+    """build 27 — a BOX's premium − fees per day of what is LEFT of it: from `now` to its end (the
+    latest expiry of its open legs), not over its whole duration. It says how much a day option
+    sales have to bring in to cover a premium deficit (negative), or how much a surplus (positive)
+    lets spend. `p` = premium_per_day() of the box. An ended box (end ≤ now): 0 days left and no
+    per-day value. Legs keep their own per day over their duration (premium_per_day).
+    build 31: ÷ whole days left (`days_left_whole` = whole_days, at least 1); `days_left` exact."""
+    end, coin, usd = p.get("end"), p.get("coin"), p.get("usd")
+    days = max((end - now).total_seconds() / 86400, 0.0) if end is not None else None
+    n = whole_days(days) if days is not None and days > 0 else None
+    return {"days_left": days, "days_left_whole": n,
+            "coin_per_day_left": coin / n if n and coin is not None else None,
+            "usd_per_day_left": usd / n if n and usd is not None else None}
 
 
 def leg_cash(leg: LegInfo, ct_val: float | None, size_coin: float | None,
@@ -302,6 +359,9 @@ def leg_cash(leg: LegInfo, ct_val: float | None, size_coin: float | None,
     if leg.status == "closed":                           # nothing is open any more
         realized_usd, open_usd = realized_usd + open_usd, 0.0
     p_coin, p_usd, c_coin, c_usd, f_usd = premium_net(events)
+    pf_coin, pf_usd, cf_coin, cf_usd = fee_split(events)         # build 28
     return LegCash(open_usd=open_usd, realized_usd=realized_usd, source=source,
                    missing_px=missing, premium_coin=p_coin, premium_usd=p_usd,
-                   close_coin=c_coin, close_usd=c_usd, fee_usd=f_usd)
+                   close_coin=c_coin, close_usd=c_usd, fee_usd=f_usd,
+                   premium_fee_coin=pf_coin, premium_fee_usd=pf_usd,
+                   close_fee_coin=cf_coin, close_fee_usd=cf_usd)

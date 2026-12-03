@@ -380,6 +380,12 @@ class PositionLeg(Base):
     premium_net_usd: Mapped[float | None] = mapped_column(Numeric, nullable=True)
     close_net_coin: Mapped[float | None] = mapped_column(Numeric, nullable=True)
     close_net_usd: Mapped[float | None] = mapped_column(Numeric, nullable=True)
+    # build 28 (0033): the fees inside premium_net_* (opening) and close_net_* (closing), coin and
+    # USD at their trades' prices; − = paid — graph ①'s box hover shows fees as their own line
+    premium_fee_coin: Mapped[float | None] = mapped_column(Numeric, nullable=True)
+    premium_fee_usd: Mapped[float | None] = mapped_column(Numeric, nullable=True)
+    close_fee_coin: Mapped[float | None] = mapped_column(Numeric, nullable=True)
+    close_fee_usd: Mapped[float | None] = mapped_column(Numeric, nullable=True)
 
 
 class BoxShape(Base):

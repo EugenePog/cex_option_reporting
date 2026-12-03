@@ -299,6 +299,17 @@ make pipeline
 pm2 restart all
 ```
 
+## 12. Cap the log size
+cat > /etc/docker/daemon.json <<'EOF'
+{ "log-driver": "json-file", "log-opts": { "max-size": "20m", "max-file": "3" } }
+EOF
+systemctl restart docker
+cd ~/cex_option_reporting && docker compose up -d --force-recreate db
+pm2 restart all
+docker inspect --format '{{.HostConfig.LogConfig}}' cex_pg    # should show max-size:20m
+
+run journalctl --vacuum-size=200M to get back space from the system journal.
+
 ## Troubleshooting
 
 | Symptom | Fix |

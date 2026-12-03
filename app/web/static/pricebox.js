@@ -372,17 +372,19 @@ async function renderPriceBoxes(){
   const y0 = pbFit(PB.home[0], PB.home[1], true);
   const gd = document.getElementById("c-pricebox");
   // build 9 rev 2: date ticks twice as dense as Plotly's own choice (re-picked on every view change)
-  // build 18: the time axis ends where the future-PnL panel starts (PNL.split of the plot width)
-  const plotW = (gd.clientWidth || 1200) - 16 - 78;
-  PNL.split = 1 - Math.min(Math.max(plotW * 0.16, 150), 240) / plotW;
-  const tk = ChartNav.dateTicks(PB.home[0], PB.home[1], plotW * PNL.split, 2);
+  // build 18: the time axis ends where the future-PnL panel starts (PNL.split of the plot width);
+  // build 33: then the КСП panel (KSP.split), when it is open
+  const dm = pbDomains(gd);
+  const tk = ChartNav.dateTicks(PB.home[0], PB.home[1], dm.plotW * PNL.split, 2);
   await Plotly.newPlot(gd, traces, layout({
     xaxis: {type: "date", range: [plotT(d.range[0]), plotT(d.range[1])], rangeslider: {visible: false},
-            anchor: "y2", domain: [0, PNL.split - 0.004], ...tk},
+            anchor: "y2", domain: dm.x, ...tk},
     // build 18: PnL at expiry (|USD|, colour = sign) on the same price axis; follows the prices
-    xaxis2: {domain: [PNL.split + 0.004, 1], anchor: "y", fixedrange: true, showgrid: false,
+    xaxis2: {domain: dm.x2, anchor: "y", fixedrange: true, showgrid: false,
              zeroline: true, zerolinecolor: "#5a6270", showticklabels: false, ticks: "",
              range: pnlRange(...(y0 || [0, 1]))},
+    // build 33: КСП (%, clipped to ±100) on the same price axis; collapsible
+    xaxis3: kspAxis(dm.x3),
     yaxis: {domain: [0.25, 1], side: "right", anchor: "free", position: 1, tickformat: ",.0f",
             ...(y0 ? {range: y0} : {})},
     // build 13: mirrored open-size strip (calls above 0, puts below), a little taller than before
@@ -402,6 +404,7 @@ async function renderPriceBoxes(){
   gd.on("plotly_restyle", pbSyncLabels);       // build 13: a box hidden in the legend hides its labels
   pnlAttach(gd);                               // build 18: hover / click read-outs of the panel
   gd.on("plotly_restyle", () => pnlRefresh(gd));   // 20 Nov: a grey box drops out of the panel
+  gd.on("plotly_clickannotation", ev => { if (ev && ev.index === KSP.tag) kspToggle(gd); });   // build 33
 }
 
 // --- ① navigation (build 9): fit, labels and more candles while you move ------------------------
@@ -574,6 +577,97 @@ const PNL = {h: null, prof: null, split: 0.84, range: null, pin: null, gd: null,
 // build 21: muted, close to the spreadsheet prototype (was neon 40,199,48 / 240,32,32 at 0.92)
 const PNL_POS = "rgba(58,160,86,0.78)", PNL_NEG = "rgba(196,72,72,0.78)",
       PNL_HELP = "rgba(64,104,60,0.70)", PNL_COST = "rgba(112,62,58,0.70)";
+
+// --- ① КСП panel (build 33): right of the PnL panel, on the same price rows ------------------------
+// КСП = 1 − P / P0 at every price S, where P = "with options" and P0 = "<coin> only" (Q·(S − S0)) of
+// the PnL panel — the same profile (the boxes switched on in the legend, their Q, the two switches;
+// Analyze: + the virtual legs and Q), so the panel always shows what the PnL panel shows.
+//   above S0 (P0 > 0): the share of the coin's profit the options give up (> 100 % = turned into a
+//                      loss); < 0 = the options add to the profit;
+//   below S0 (P0 < 0): the share of the coin's loss the options cover (> 100 % = turned into a
+//                      profit); < 0 = the options add to the loss.
+// Drawn clipped to [−100 %, +100 %] (the read-out gives the real value); green where the options help
+// (P > P0), brown where they cost (P < P0). Where the coin move is smaller than |P(S0)| (the premiums /
+// realized constant of the switches) the ratio reflects the premium more than the hedge and runs to ±∞
+// at S0 itself: drawn filled as the rest (was faded), the read-out says "premium zone". Undefined without Q. Collapsible: the "hide КСП ▸" /
+// "◂ КСП" tag above the panels (the choice is kept in this browser).
+const KSP = {open: true, trace0: -1, ann: -1, tag: -1, split: 1};
+try { KSP.open = localStorage.getItem("pb-ksp") !== "0"; } catch (e) { /* no storage: open */ }
+const KSP_CLIP = 100;
+const KSP_STYLE = [
+  {fill: "toself", fillcolor: "rgba(72,160,96,0.82)", line: {width: 0}},     // helps
+  {fill: "toself", fillcolor: "rgba(196,104,66,0.82)", line: {width: 0}},    // costs
+  {fill: "toself", fillcolor: "rgba(72,160,96,0.82)", line: {width: 0}},     // helps, premium zone (filled as the rest, 3 Dec)
+  {fill: "toself", fillcolor: "rgba(196,104,66,0.82)", line: {width: 0}},    // costs, premium zone
+  {line: {color: "rgba(230,237,247,0.55)", width: 1}}];                       // outline
+const kspOn = () => !!(PNL.prof && PNL.parts && PNL.parts.qSet && PNL.parts.q > 0);
+// КСП in % at price S (not clipped); null where P0 = 0 (S0, or no Q)
+function kspAt(S){
+  if (!kspOn()) return null;
+  const v = pnlAt(S);
+  return Math.abs(v.btc_only) < 1e-9 ? null : (1 - v.hedged / v.btc_only) * 100;
+}
+const kspClip = k => Math.max(-KSP_CLIP, Math.min(KSP_CLIP, k));
+const kspZone = () => (PNL.prof ? Math.abs(pnlAt(PNL.h.ref_px).hedged) : 0);   // |P(S0)|
+// the price grid: the PnL grid (kinks, sign changes of P and P − P0) + 1600 even steps up to 4 × S0
+// (КСП curves between the kinks) + both sides of S0 (the pole, never joined)
+function kspGrid(){
+  const s0 = PNL.h.ref_px, d = Math.max(s0 * 1e-7, 1e-9), base = pnlGrid();
+  const hi = Math.min(base[base.length - 1], s0 * 4), pts = new Set(base.filter(S => S >= 0));
+  for (let i = 0; i <= 1600; i++) pts.add(hi * i / 1600);
+  pts.delete(s0); pts.add(Math.max(0, s0 - d)); pts.add(s0 + d);
+  return [...pts].sort((a, b) => a - b);
+}
+// x / y of the five КСП traces: helps, costs, helps faded, costs faded, outline
+function kspData(){
+  const F = KSP_STYLE.map(() => ({x: [], y: []}));
+  if (!kspOn()) return F;
+  const s0 = PNL.h.ref_px, zone = kspZone(), grid = kspGrid(), K = grid.map(kspAt), out = F[4];
+  for (let i = 0; i < grid.length; i++) {
+    const a = grid[i - 1], b = grid[i];
+    if (i && a < s0 && b > s0) { out.x.push(null); out.y.push(null); }      // no line across S0
+    out.x.push(K[i] == null ? null : kspClip(K[i])); out.y.push(b);
+    if (!i || (a < s0 && b > s0) || K[i - 1] == null || K[i] == null) continue;
+    const m = pnlAt((a + b) / 2), o = m.hedged - m.btc_only;
+    if (o === 0) continue;
+    const f = F[(o > 0 ? 0 : 1) + (Math.abs(m.btc_only) < zone ? 2 : 0)];
+    f.x.push(0, kspClip(K[i - 1]), kspClip(K[i]), 0, 0, null); f.y.push(a, a, b, b, a, null);
+  }
+  return F;
+}
+function kspHead(){
+  if (!PNL.prof) return "КСП";
+  if (!kspOn()) return "КСП<br>needs Q (Position hedged)";
+  return "КСП = 1 − P / P0";
+}
+const kspTagText = () => (KSP.open ? "hide КСП ▸" : "◂ КСП");
+function kspAxis(domain){
+  return {domain, anchor: "y", fixedrange: true, visible: KSP.open, range: [-108, 108],
+          tickvals: [-100, -50, 0, 50, 100], ticktext: ["−100%", "", "0", "", "100%"], ticks: "",
+          tickfont: {size: 9, color: "#8b93a1"}, showgrid: true, gridcolor: "#262c36",
+          zeroline: true, zerolinecolor: "#5a6270"};
+}
+// widths: time axis | PnL panel (16 % of the plot, 150–240 px) | КСП panel (10 %, 110–170 px, when open)
+function pbDomains(gd){
+  const plotW = Math.max((gd.clientWidth || 1200) - 16 - 78, 400);
+  const pw = Math.min(Math.max(plotW * 0.16, 150), 240);
+  const kw = KSP.open ? Math.min(Math.max(plotW * 0.10, 110), 170) : 0;
+  PNL.split = 1 - (pw + kw) / plotW; KSP.split = 1 - kw / plotW;
+  return {plotW, x: [0, PNL.split - 0.004], x2: [PNL.split + 0.004, KSP.open ? KSP.split - 0.004 : 1],
+          x3: KSP.open ? [KSP.split + 0.004, 1] : [0.999, 1]};
+}
+// the tag above the panels: open / collapse — the time axis and the PnL panel take the space back
+function kspToggle(gd){
+  KSP.open = !KSP.open;
+  try { localStorage.setItem("pb-ksp", KSP.open ? "1" : "0"); } catch (e) { /* no storage */ }
+  if (!gd || !gd._fullLayout || KSP.trace0 < 0) return;
+  const dm = pbDomains(gd), idx = KSP_STYLE.map((_, i) => KSP.trace0 + i);
+  Plotly.restyle(gd, {visible: KSP.open}, idx);
+  Plotly.relayout(gd, {"xaxis.domain": dm.x, "xaxis2.domain": dm.x2, "xaxis3.domain": dm.x3,
+    "xaxis3.visible": KSP.open, [`annotations[${KSP.ann}].visible`]: KSP.open,
+    [`annotations[${KSP.tag}].text`]: kspTagText()});
+  pnlShow("pin", gd, PNL.pin);
+}
 function pnlAt(S, prof){
   const pr = prof || PNL.prof, pts = pr.points, K = ["hedged", "btc_only"], o = {};
   const ext = (p, k) => { for (const key of K) o[key] = p[key] + k[key] * (S - p.px); return o; };
@@ -683,9 +777,22 @@ function pnlBuild(h, nowMs, traces, ann){
   const F = PNL.prof ? pnlData() : PNL_STYLE.map(() => ({x: [], y: []}));
   F.forEach((f, i) => traces.push({type: "scatter", mode: "lines", xaxis: "x2", yaxis: "y", x: f.x, y: f.y,
     connectgaps: false, hoverinfo: "skip", showlegend: false, name: "PnL at expiry", ...PNL_STYLE[i]}));
+  // build 33: the КСП panel's five traces right after the PnL panel's six (restyled together)
+  KSP.trace0 = traces.length;
+  kspData().forEach((f, i) => traces.push({type: "scatter", mode: "lines", xaxis: "x3", yaxis: "y",
+    x: f.x, y: f.y, connectgaps: false, hoverinfo: "skip", showlegend: false, name: "КСП",
+    visible: KSP.open, ...KSP_STYLE[i]}));
   PNL.ann = ann.length;
   ann.push({xref: "x2 domain", x: 0.03, yref: "y domain", y: 1, xanchor: "left", yanchor: "top",
     showarrow: false, align: "left", text: h ? pnlHead() : "PnL at expiry", font: {color: "#aab2bf", size: 10.5}});
+  KSP.ann = ann.length;
+  ann.push({xref: "x3 domain", x: 0.04, yref: "y domain", y: 1, xanchor: "left", yanchor: "top",
+    showarrow: false, align: "left", text: kspHead(), visible: KSP.open, font: {color: "#aab2bf", size: 10.5}});
+  KSP.tag = ann.length;                        // click = collapse / open the КСП panel
+  ann.push({xref: "paper", x: 1, yref: "y domain", y: 1, xanchor: "right", yanchor: "bottom", yshift: 3,
+    showarrow: false, text: kspTagText(), captureevents: true, font: {color: "#cfd6e0", size: 10.5},
+    bgcolor: "rgba(20,23,28,0.85)", bordercolor: "#3a4250", borderwidth: 1, borderpad: 3,
+    hovertext: "КСП panel: show / hide", hoverlabel: {bgcolor: "#1b1f27"}});
 }
 // a legend click: rebuild the profile from the boxes now switched on (20 Nov)
 function pnlRefresh(gd){
@@ -694,10 +801,13 @@ function pnlRefresh(gd){
   if (sig === PNL.sig) return;                  // our own restyle, or another trace toggled
   PNL.sig = sig; PNL.keys = keys; PNL.prof = pnlCombine(keys); PNL.range = null;
   const F = pnlData(), idx = F.map((_, i) => PNL.trace0 + i);
-  Plotly.restyle(gd, {x: F.map(f => f.x), y: F.map(f => f.y)}, idx);
+  const G = kspData(), kidx = G.map((_, i) => KSP.trace0 + i);      // build 33: КСП follows
+  Plotly.restyle(gd, {x: F.map(f => f.x).concat(G.map(f => f.x)), y: F.map(f => f.y).concat(G.map(f => f.y))},
+                 idx.concat(kidx));
   const shapes = (gd.layout.shapes || []).slice(0, PNL.shape0).concat(pnlShapes());
   const yr = gd._fullLayout.yaxis.range;
-  Plotly.relayout(gd, {shapes, [`annotations[${PNL.ann}].text`]: pnlHead(), "xaxis2.range": pnlRange(+yr[0], +yr[1])});
+  Plotly.relayout(gd, {shapes, [`annotations[${PNL.ann}].text`]: pnlHead(), "xaxis2.range": pnlRange(+yr[0], +yr[1]),
+                       [`annotations[${KSP.ann}].text`]: kspHead()});
   pnlShow("pin", gd, PNL.pin);
 }
 // the panel's |USD| range for the visible prices: largest value on screen (ends + points), 8% pad
@@ -737,18 +847,34 @@ function pnlText(S){
     // build 21: what the options are made of when a switch is on
     (pp.sw.prem || pp.sw.real ? row("&nbsp;· at expiry", o - (pp.sw.prem ? pp.openCash : 0) - (pp.sw.real ? pp.realized : 0), "sub") : "") +
     (pp.sw.prem ? row("&nbsp;· premiums &amp; fees (open)", pp.openCash, "sub") : "") +
-    (pp.sw.real ? row(`&nbsp;· realized in period (${pp.closed} closed)`, pp.realized, "sub") : "") + `</table>` +
+    (pp.sw.real ? row(`&nbsp;· realized in period (${pp.closed} closed)`, pp.realized, "sub") : "") +
+    kspRow(S, v) + `</table>` +
     (note ? `<div class="pnl-n">${note}</div>` : "") +
     `<div class="pnl-n">at expiry, intrinsic only · ${pp.sw.prem ? "open options from entry" : "open options from now"}` +
     `${pp.sw.prem || pp.sw.real ? " · premiums, fees, realized in USD at the prices of the trades" : " · no premiums"}` +
     `${pp.noCash ? ` · ${plural(pp.noCash, "leg", "legs")} without cash data` : ""} · from ${fmtUtc(h.ref_at)}</div>`;
 }
-// geometry of the panel in the chart's pixels (null when not drawn)
+// build 33: the КСП row of the read-out — the real value (the panel clips it to ±100 %) in words
+function kspRow(S, v){
+  if (!kspOn()) return "";
+  const k = kspAt(S);
+  if (k == null) return `<tr class="ksp"><td>КСП</td><td colspan="2">— (at S0)</td></tr>`;
+  const r = Math.round(k), a = Math.abs(r), up = v.btc_only > 0;
+  const say = up ? (k > 100 ? "options turn the rise into a loss" : k >= 0 ? `options give up ${a}% of the rise` : `options add ${a}% to the rise`)
+                 : (k > 100 ? "options turn the fall into a profit" : k >= 0 ? `options cover ${a}% of the fall` : `options add ${a}% to the fall`);
+  const tags = [Math.abs(k) > KSP_CLIP ? "drawn at " + (k > 0 ? "+" : "−") + KSP_CLIP + "%" : "",
+                Math.abs(v.btc_only) < kspZone() ? "premium zone" : ""].filter(Boolean).join(" · ");
+  return `<tr class="ksp"><td>КСП</td><td colspan="2">${r > 0 ? "+" : r < 0 ? "−" : ""}${a}%` +
+         ` <span>${say}${tags ? " · " + tags : ""}</span></td></tr>`;
+}
+// geometry of the panel in the chart's pixels (null when not drawn); build 33: the КСП panel, when
+// open, is part of it (the same read-out and line across both)
 function pnlGeo(gd){
   const L = gd._fullLayout;
   if (!PNL.prof || !L || !L.xaxis2 || !L.yaxis || !L.xaxis2._length) return null;
-  const xa = L.xaxis2, ya = L.yaxis, r = ya.range.map(Number);
-  return {x0: xa._offset, xw: xa._length, y0: ya._offset, yh: ya._length,
+  const xa = L.xaxis2, ya = L.yaxis, r = ya.range.map(Number), x3 = L.xaxis3;
+  const xEnd = KSP.open && x3 && x3._length ? x3._offset + x3._length : xa._offset + xa._length;
+  return {x0: xa._offset, xw: xEnd - xa._offset, y0: ya._offset, yh: ya._length,
           toS: py => r[1] - (py - ya._offset) / ya._length * (r[1] - r[0]),
           toY: S => ya._offset + (r[1] - S) / (r[1] - r[0]) * ya._length};
 }

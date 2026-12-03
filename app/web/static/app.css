@@ -101,6 +101,9 @@ html.fs-lock,html.fs-lock body{overflow:hidden}
 .pnl-tip table{width:auto;margin:5px 0 3px;font-size:12px}
 .pnl-tip td{padding:1px 0 1px 12px;text-align:right;border:0;font-variant-numeric:tabular-nums}
 .pnl-tip td:first-child{padding-left:0;text-align:left;color:#aab2bf}
+.pnl-tip tr.ksp td{padding-top:4px;border-top:1px solid #2c333f}                       /* build 33: КСП */
+.pnl-tip tr.ksp td:last-child{text-align:left;color:#e6edf7}
+.pnl-tip tr.ksp td span{color:var(--muted);margin-left:4px}
 .pnl-tip tr:hover{background:transparent}
 .pnl-tip tr.pos td:nth-child(n+2){color:#4ade80} .pnl-tip tr.neg td:nth-child(n+2){color:#f87171}
 .pnl-tip tr.help td:nth-child(n+2){color:#9fd08a} .pnl-tip tr.cost td:nth-child(n+2){color:#e0a39a}

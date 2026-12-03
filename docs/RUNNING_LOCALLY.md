@@ -712,6 +712,22 @@ pm2 restart web              # the pipeline, collectors and worker are unchanged
 - Check: `psql "$DATABASE_URL" -c "select count(*), count(premium_fee_coin), round(sum(premium_fee_usd + close_fee_usd)::numeric, 2) as fees_usd from gold.position_leg;"`
   — open / closed legs all have them; stale legs none.
 
+### 10x. КСП panel on graph ① (build 33, no migration)
+
+```bash
+pm2 restart web
+```
+
+- **Where:** Dashboard and Analyze, graph ①, right of the *PnL at expiry* panel, on the same price rows.
+- **What:** КСП = 1 − P / P0 at every price — P = *with options*, P0 = *coin only* (Q × move) of the
+  PnL panel, so it follows the legend (boxes on / off), the two switches and, on Analyze, the
+  virtual legs and Q. Above the current price: the share of the coin's profit the options give
+  up; below it: the share of the loss they cover. Clipped to −100 … +100 %; green = the options
+  help, brown = they cost; faded near the current price where the move is smaller than the
+  premiums. Without Q it says *needs Q*.
+- **Read-out:** hover or click the PnL / КСП panels — the *КСП* row gives the real value in words.
+- **Collapse:** *hide КСП ▸* above the panels; *◂ КСП* brings it back (remembered in this browser).
+
 ## Running everything as services (pm2)
 
 ```bash

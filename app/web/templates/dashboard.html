@@ -23,7 +23,12 @@
       (Position hedged of each box, Box builder) with the open options of the boxes in the legend (switch a box off there and its
       Q and options drop out), from the current price. <b>Premiums &amp; fees (open)</b>: open options counted from their
       entry, with the premium received / paid and fees; <b>Realized (closed)</b>: + realized PnL of options closed
-      in the period — both in USD at the index price of each trade.</p>
+      in the period — both in USD at the index price of each trade.<br>
+      <b>КСП</b> (right of the PnL panel) = 1 − PnL with options / PnL of Q alone, at every price, from the PnL panel's
+      own numbers: above the current price the share of the coin's profit the options give up, below it the share of
+      the loss they cover; green where the options help, brown where they cost; clipped to ±100% (hover for the real
+      value). <b>hide КСП ▸</b> / <b>◂ КСП</b> above the panels
+      collapses / opens it.</p>
     <div class="rpbar">
       <label>Reporting period</label>
       <select id="rp-pb">

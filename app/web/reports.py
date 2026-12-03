@@ -50,7 +50,7 @@ from app.domain.boxes import (
 )
 from app.domain.hedge import OptionLeg, hedge_profile
 from app.domain.hedge import payoff as leg_payoff   # `payoff` is graph ③'s endpoint
-from app.domain.leg_cash import PremiumSpan, leg_end, premium_per_day
+from app.domain.leg_cash import PremiumSpan, leg_end, premium_left, premium_per_day
 from app.domain.instruments import OPTION_SETTLE_UTC as OKX_SETTLE_UTC  # 08:00 UTC on expiry day
 from app.domain.pricing import black76_price, payoff_intrinsic
 from app.web.accounts import (
@@ -401,9 +401,15 @@ def price_boxes(underlying: str | None = None, subaccount: int | None = None, ba
             "n_legs": b.n_legs, "n_open_legs": b.n_open_legs, "status": b.status,
             "size_coin": size_coin, "size_contracts": size_ct, "coin": b.coin, "label": label,
             "split": size_split(box_legs.get((b.subaccount_id, b.strategy_id), [])),
+            # build 28: the hover counts open / closed / stale of the shown legs and sums the OPEN
+            # ones only (calls / puts × long / short); the chart's box label keeps `split`
+            **_leg_counts(box_legs.get((b.subaccount_id, b.strategy_id), [])),
+            "split_open": size_split([d for d in box_legs.get((b.subaccount_id, b.strategy_id), [])
+                                      if d.status == "open"]),
             "net_pnl_usd": _num(b.net_pnl_usd),
-            # build 23: Σ premium − fees of its legs, earliest opening → latest end, per day
-            "premium": _premium_json(box_spans.get((b.subaccount_id, b.strategy_id), [])),
+            # build 23: Σ premium − fees of its legs, earliest opening → latest end, per day;
+            # build 27: + per day of the days LEFT (now → its end) — what the hover shows for a box
+            "premium": _premium_json(box_spans.get((b.subaccount_id, b.strategy_id), []), now),
             "pnl": _pnl_sum(box_pnls.get((b.subaccount_id, b.strategy_id), [])),   # build 24
         })
     out_legs = [{
@@ -448,6 +454,8 @@ def _leg_pnl(lg, s_now: float | None) -> dict | None:
     c_c, c_u = _num(lg.close_net_coin), _num(lg.close_net_usd)
     if p_c is None or c_c is None or lg.status not in ("open", "closed"):
         return None
+    c0_c, c0_u = c_c, c_u                  # closing trades + settlement (+ their fees) alone
+    v_c, v_u = 0.0, 0.0                    # build 29: the value now of what is open, on its own
     if lg.status == "closed":
         kind = "settlement" if lg.close_type == "expiry" else "closing"
     else:
@@ -456,11 +464,36 @@ def _leg_pnl(lg, s_now: float | None) -> dict | None:
             return None
         value = upl + (abs(q) * avg if (lg.side or "").lower() == "long" else -abs(q) * avg)
         kind = "value now" if abs(c_c) < 1e-12 else "closing + value now"
+        v_c, v_u = value, value * s_now if s_now is not None else None
         c_c += value
         c_u = c_u + value * s_now if s_now is not None and c_u is not None else None
-    return {"coin": p_c + c_c, "usd": (p_u + c_u) if p_u is not None and c_u is not None else None,
-            "premium_coin": p_c, "premium_usd": p_u, "close_coin": c_c, "close_usd": c_u,
-            "close_kind": kind}
+    out = {"coin": p_c + c_c, "usd": (p_u + c_u) if p_u is not None and c_u is not None else None,
+           "premium_coin": p_c, "premium_usd": p_u, "close_coin": c_c, "close_usd": c_u,
+           "close_kind": kind,
+           # build 29: the box hover shows closing and value now on their own lines
+           "closed_coin": c0_c, "closed_usd": c0_u, "value_coin": v_c, "value_usd": v_u,
+           "has_closing": lg.status == "closed" or abs(c0_c) > 1e-12,
+           "has_value": lg.status == "open",
+           "closing_kind": "settlement" if lg.status == "closed" and lg.close_type == "expiry"
+           else "closing"}
+    # build 28: the fees inside both sides (gold premium_fee_* / close_fee_*, None until the
+    # pipeline has run with 0033) → the box hover's premium / closing without fees + a fees line
+    pf_c, pf_u = _num(lg.premium_fee_coin), _num(lg.premium_fee_usd)
+    cf_c, cf_u = _num(lg.close_fee_coin), _num(lg.close_fee_usd)
+    if pf_c is not None and cf_c is not None:
+        sub = lambda a, b: a - b if a is not None and b is not None else None   # noqa: E731
+        out.update({"fees_coin": pf_c + cf_c,
+                    "fees_usd": pf_u + cf_u if pf_u is not None and cf_u is not None else None,
+                    "premium_gross_coin": p_c - pf_c, "premium_gross_usd": sub(p_u, pf_u),
+                    "close_gross_coin": c_c - cf_c, "close_gross_usd": sub(c_u, cf_u),
+                    "closed_gross_coin": c0_c - cf_c, "closed_gross_usd": sub(c0_u, cf_u)})
+    return out
+
+
+def _leg_counts(legs: list) -> dict:
+    """build 28 — a box's shown legs by status, for the hover's "4 open (8 closed)"."""
+    return {"n_closed_legs": sum(1 for d in legs if d.status == "closed"),
+            "n_stale_legs": sum(1 for d in legs if d.status not in ("open", "closed"))}
 
 
 def _pnl_sum(items: list[dict | None]) -> dict | None:
@@ -469,7 +502,7 @@ def _pnl_sum(items: list[dict | None]) -> dict | None:
     if not have:
         return None
     tot = lambda k: (sum(x[k] for x in have)                      # noqa: E731
-                     if all(x[k] is not None for x in have) else None)
+                     if all(x.get(k) is not None for x in have) else None)
     kinds = {x["close_kind"] for x in have}
     kind = (kinds.pop() if len(kinds) == 1
             else "closing + value now" if any("value now" in k for k in kinds)
@@ -477,13 +510,32 @@ def _pnl_sum(items: list[dict | None]) -> dict | None:
     return {"coin": tot("coin"), "usd": tot("usd"), "premium_coin": tot("premium_coin"),
             "premium_usd": tot("premium_usd"), "close_coin": tot("close_coin"),
             "close_usd": tot("close_usd"), "close_kind": kind,
-            "n_missing": len(items) - len(have)}
+            "n_missing": len(items) - len(have),
+            # build 28: fees on their own (None when a leg has no fee split yet)
+            **{k: tot(k) for k in ("fees_coin", "fees_usd", "premium_gross_coin",
+                                   "premium_gross_usd", "close_gross_coin", "close_gross_usd")},
+            # build 29: closing and value now apart (gross = without fees, with the split)
+            **{k: tot(k) for k in ("closed_coin", "closed_usd", "value_coin", "value_usd",
+                                   "closed_gross_coin", "closed_gross_usd")},
+            "has_closing": any(x.get("has_closing") for x in have),
+            "has_value": any(x.get("has_value") for x in have),
+            "closing_kind": _closing_kind({x.get("closing_kind") for x in have
+                                           if x.get("has_closing")})}
 
 
-def _premium_json(spans: list[PremiumSpan]) -> dict:
-    """build 23 — premium − fees, duration and per day for graph ①'s leg / box hover."""
+def _closing_kind(kinds: set) -> str:
+    """build 29 — the box's closing line: settlement (expiries) / closing (trades) / both."""
+    if kinds == {"settlement"}:
+        return "settlement"
+    return "settlement + closing" if "settlement" in kinds else "closing"
+
+
+def _premium_json(spans: list[PremiumSpan], now: datetime | None = None) -> dict:
+    """build 23 — premium − fees, duration and per day for graph ①'s leg / box hover. build 27: with
+    `now` (a box) also the per day of the days left — days_left, coin_ / usd_per_day_left."""
     p = premium_per_day(spans)
-    return {**p, "start": _iso(p["start"]), "end": _iso(p["end"])}
+    left = premium_left(p, now) if now is not None else {}
+    return {**p, **left, "start": _iso(p["start"]), "end": _iso(p["end"])}
 
 
 def _hedge_block(rows, now: datetime, s0: float | None, s0_at: str | None,

@@ -22,7 +22,7 @@ cp .env.example .env               # then fill in keys (see comments in the file
 
 # 2. database
 make db-up                         # local Postgres via docker compose
-make migrate                       # alembic upgrade head (0001 … 0024)
+make migrate                       # alembic upgrade head (0001 … 0033)
 make seed                          # seed/common + seed/<APP_ENV> into core (make seed ENV=test)
 python -m app.cli set-password you@example.com   # login password for a seeded user
 

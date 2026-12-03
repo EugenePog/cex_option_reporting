@@ -678,6 +678,40 @@ pm2 restart web              # the pipeline, collectors and worker are unchanged
 
 ---
 
+### 10v. A box's premium per day over the days left (build 27, no migration)
+
+- **Hover a box** on graph ① (Dashboard or Analyze): *premium per day* = premium − fees ÷ the
+  **days left** from now to the box's end (the latest expiry of its open legs), with
+  *(N days left · deficit to cover)* or *(… · surplus to spend)*. A box that has ended shows
+  *box ended, no days left*. Legs keep their per day over their own duration.
+- **Analyze:** the box's premium includes its virtual legs, priced at today's bid (sold) / ask
+  (bought): *premium − fees … (incl. virtual … now)*. A virtual box shows its own.
+- 🆕 build 31: per day divides by **whole days, rounded up, at least 1** — a box with 0.68 days
+  left divides by 1 (*1 day left*), a 2.998-day leg by 3 (*÷ 3 days*); the duration line stays exact.
+- 🆕 build 32: the line reads ***(premium − fees) per day*** (legs and boxes) — what is divided is
+  the premium minus the opening fees, not the *premium* line of the P&L (which is without fees).
+- Upgrade: `pm2 restart web` (code only).
+
+### 10w. Box hover reworked, fees on their own line (build 28, migration 0033)
+
+- **Hover a box** on graph ① (Dashboard or Analyze):
+  - *4 open (8 closed)* (+ *N gone from snapshots* if any) — no more *12 legs … · total 44.4 BTC*;
+  - *open calls* / *open puts: long · short* = the open legs only;
+  - no date row (the duration row has the dates) and no strikes row (the chart shows them);
+  - the P&L in parts that add up to it: *· premium* (opening trades, without fees),
+    🆕 build 29: *· settlement* / *· closing* / *· settlement + closing* (closed and partly closed
+    legs, without fees) and *· value now* (open legs, price now) on **separate** lines — each only
+    when the box has it —, ***· fees*** (coin and USD at the trade prices). 🆕 build 30: a **leg's**
+    hover too shows *· premium* and *· fees* apart (its closing line then without fees; the rest
+    unchanged). (builds 29 / 30 need only `pm2 restart web`.)
+- Upgrade: `make migrate` (0033: 4 columns on `gold.position_leg`) → **`pm2 restart pipeline web`**.
+  ⚠️ (corrected 3 Dec) The running `pipeline` process keeps the code it was started with: until it is
+  restarted it rebuilds gold every 5 min **without** the new columns (they stay empty, and it
+  overwrites a manual `make pipeline-gold` too). Restarted, it rebuilds gold at once. Until then the
+  box shows *premium − fees … (opening prices; fees not split yet …)*.
+- Check: `psql "$DATABASE_URL" -c "select count(*), count(premium_fee_coin), round(sum(premium_fee_usd + close_fee_usd)::numeric, 2) as fees_usd from gold.position_leg;"`
+  — open / closed legs all have them; stale legs none.
+
 ## Running everything as services (pm2)
 
 ```bash

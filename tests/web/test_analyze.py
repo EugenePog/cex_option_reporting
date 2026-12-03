@@ -1,6 +1,7 @@
 """build 26 — the admin Analyze tab: what-if merged into graph ① (no DB), the OKX cache, access."""
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
@@ -205,3 +206,66 @@ def test_area_span_is_the_dashboards_rule_and_skips_empty_boxes():
     assert area_span(one) == 7000.0
     empty = {"candles": [], "boxes": [{"strike_lo": None, "strike_hi": None, "empty": True}]}
     assert area_span(empty) is None
+
+
+def test_box_premium_per_day_left_counts_the_virtual_legs():
+    """build 27 — the box hover's premium (per day of the days left) includes its virtual legs,
+    priced as if opened now; a virtual box gets one from its virtual legs alone."""
+    left = (EXP - NOW).total_seconds() / 86400
+    n = math.ceil(left)                                  # build 31: ÷ whole days left (60.8 → 61)
+    base = _base()
+    base["boxes"][0]["premium"] = {"coin": -0.30, "usd": -18000.0, "n_missing": 0,
+                                   "start": (NOW - timedelta(days=12)).isoformat(),
+                                   "end": EXP.isoformat()}
+    items = [{"ref": "s:5", "kind": "s", "strategy_id": 5, "subaccount_id": 1, "name": "wing-hedge",
+              "color": None, "q": None, "real_q": 1.0, "legs": [_leg(12, 72000, "C", -1.0)]},
+             {"ref": "v:3", "kind": "v", "strategy_id": None, "subaccount_id": 1, "name": "what-if",
+              "color": None, "q": None, "real_q": None,
+              "legs": [_leg(10, 72000, "C", -1.0), _leg(11, 48000, "P", 2.0)]}]
+    out = A.merge_virtual(base, items, QUOTES, 0.01, NOW)
+    p = out["boxes"][0]["premium"]                       # real −0.30 + sold call at the bid
+    assert p["virtual_coin"] == pytest.approx(0.0255)
+    assert p["virtual_usd"] == pytest.approx(0.0255 * S0)
+    assert p["coin"] == pytest.approx(-0.30 + 0.0255)
+    assert p["usd"] == pytest.approx(-18000.0 + 0.0255 * S0)
+    assert p["days_left"] == pytest.approx(left) and p["days_left_whole"] == n
+    assert p["coin_per_day_left"] == pytest.approx((-0.30 + 0.0255) / n)
+    assert p["usd_per_day_left"] == pytest.approx((-18000.0 + 0.0255 * S0) / n)
+    assert p["days"] == pytest.approx(12 + left) and p["n_missing"] == 0
+    v = out["boxes"][1]["premium"]                       # virtual box: + 0.0255 − 2 × 0.02 (ask)
+    assert v["coin"] == pytest.approx(0.0255 - 0.04) and v["start"] == NOW.isoformat()
+    assert v["days_left"] == pytest.approx(left) and v["days"] == pytest.approx(left)
+    assert v["coin_per_day_left"] == pytest.approx((0.0255 - 0.04) / n)
+
+
+def test_box_premium_without_a_price_or_index():
+    p = A.merge_premium(None, [(None, None)], NOW, EXP)        # no quote at all
+    assert p["coin"] is None and p["n_missing"] == 1 and p["coin_per_day_left"] is None
+    p = A.merge_premium({"coin": -0.1, "usd": -6000.0, "start": NOW.isoformat(),
+                         "end": EXP.isoformat(), "n_missing": 0}, [(0.02, None)], NOW, EXP)
+    assert p["coin"] == pytest.approx(-0.08) and p["usd"] is None     # priced but no index: no USD
+    ended = {"coin": -0.1, "usd": -6000.0, "start": NOW.isoformat(),
+             "end": (NOW - timedelta(days=1)).isoformat(), "n_missing": 0}
+    p = A.merge_premium(ended, [], NOW, NOW)
+    assert p["days_left"] == 0.0 and p["coin_per_day_left"] is None   # ended
+
+
+def test_virtual_legs_add_to_the_open_sums():
+    """build 28 — the hover sums the OPEN legs (`split_open`); virtual legs are open."""
+    base = _base()
+    base["boxes"][0]["split_open"] = {"call_long": 0.0, "call_short": 0.0, "put_long": 0.5,
+                                      "put_short": 0.0}
+    base["boxes"][0].update(n_closed_legs=3, n_stale_legs=0)
+    items = [{"ref": "s:5", "kind": "s", "strategy_id": 5, "subaccount_id": 1, "name": "wing-hedge",
+              "color": None, "q": None, "real_q": 1.0, "legs": [_leg(12, 72000, "C", -1.0)]},
+             {"ref": "v:3", "kind": "v", "strategy_id": None, "subaccount_id": 1, "name": "what-if",
+              "color": None, "q": None, "real_q": None, "legs": [_leg(10, 72000, "C", 2.0)]},
+             {"ref": "v:4", "kind": "v", "strategy_id": None, "subaccount_id": 1, "name": "empty",
+              "color": None, "q": None, "real_q": None, "legs": []}]
+    out = A.merge_virtual(base, items, QUOTES, 0.01, NOW)
+    b, v, e = out["boxes"][0], out["boxes"][1], out["boxes"][2]
+    assert b["split_open"] == {"call_long": 0.0, "call_short": 1.0, "put_long": 0.5,
+                               "put_short": 0.0}
+    assert (b["n_open_legs"], b["n_closed_legs"]) == (2, 3)
+    assert v["split_open"]["call_long"] == 2.0 and (v["n_open_legs"], v["n_closed_legs"]) == (1, 0)
+    assert e["split_open"] is None and e["n_closed_legs"] == 0

@@ -473,6 +473,10 @@ def _build_position_leg(s, rates: _CoinUsd, sizes: ContractSizes, rows,
             premium_net_usd=cash[lg.id].premium_usd if lg.id in cash else None,
             close_net_coin=cash[lg.id].close_coin if lg.id in cash else None,       # build 24
             close_net_usd=cash[lg.id].close_usd if lg.id in cash else None,
+            premium_fee_coin=cash[lg.id].premium_fee_coin if lg.id in cash else None,  # build 28
+            premium_fee_usd=cash[lg.id].premium_fee_usd if lg.id in cash else None,
+            close_fee_coin=cash[lg.id].close_fee_coin if lg.id in cash else None,
+            close_fee_usd=cash[lg.id].close_fee_usd if lg.id in cash else None,
         ))
         legs.append(Leg(
             leg_id=lg.id, subaccount_id=lg.subaccount_id, strategy_id=lg.strategy_id,

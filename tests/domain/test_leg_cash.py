@@ -166,3 +166,71 @@ def test_premium_per_day_of_a_leg_and_a_box():
     assert p["n_missing"] == 1
     p = premium_per_day([c])
     assert p["coin"] is None and p["coin_per_day"] is None and p["days"] == approx(167 / 24)
+
+
+def test_premium_left_is_the_per_day_of_the_days_left():
+    """build 27 — a box's premium per day over the days LEFT (now → its end), not its duration."""
+    from app.domain.leg_cash import PremiumSpan, premium_left, premium_per_day
+    exp = T0 + 240 * H                                            # 10 days after T0
+    p = premium_per_day([PremiumSpan(T0 - 96 * H, exp, -0.358, -21526.21)])   # 14 days in all
+    assert p["coin_per_day"] == approx(-0.358 / 14)               # the old figure: whole duration
+    left = premium_left(p, T0 + 48 * H)                           # 8 days left
+    assert left["days_left"] == approx(8)
+    assert left["coin_per_day_left"] == approx(-0.358 / 8)
+    assert left["usd_per_day_left"] == approx(-21526.21 / 8)
+    ended = premium_left(p, exp + H)                              # the box is over
+    assert ended == {"days_left": 0.0, "days_left_whole": None, "coin_per_day_left": None,
+                     "usd_per_day_left": None}
+    no_cash = premium_left(premium_per_day([PremiumSpan(T0, exp, None, None)]), T0)
+    assert no_cash["days_left"] == approx(10) and no_cash["coin_per_day_left"] is None
+    assert premium_left({"end": None, "coin": 1.0, "usd": 1.0}, T0)["days_left"] is None
+
+
+def test_fee_split_opening_and_closing():
+    """build 28 — the fees inside premium_* (opening) and close_* (the rest), coin and USD at the
+    trade prices; premium − fee = the premium alone."""
+    # the partial close: sold 2 @ 0.01 at 100k, fee −0.0003; bought back 1 @ 0.004 at 90k, −0.0002
+    leg = LegInfo(status="open", side="short", opened_at=T0, size=1, fills=[
+        Fill(T0, "sell", 2, 0.01, -0.0003, "BTC", 100_000),
+        Fill(T0 + 5 * H, "buy", 1, 0.004, -0.0002, "BTC", 90_000)])
+    c = leg_cash(leg, ct_val=1.0, size_coin=1.0, px_at=NO_PX)
+    assert c.premium_fee_coin == approx(-0.0003) and c.premium_fee_usd == approx(-30)
+    assert c.close_fee_coin == approx(-0.0002) and c.close_fee_usd == approx(-18)
+    assert c.premium_coin - c.premium_fee_coin == approx(0.02)            # the premium alone
+    assert c.close_coin - c.close_fee_coin == approx(-0.004)
+    assert c.fee_usd == approx(c.premium_fee_usd + c.close_fee_usd)       # build 25's total
+    # expired short call, summary: the whole fee with the opening (no closing trade)
+    leg = LegInfo(status="closed", side="short", opened_at=T0, closed_at=T0 + 24 * H,
+                  close_type="expiry", size=1, entry_px=0.01, fee=-0.0005, realized_pnl=0.0055)
+    c = leg_cash(leg, ct_val=1.0, size_coin=1.0, px_at={T0: 100_000, T0 + 24 * H: 105_000}.get,
+                 settle_px=105_000)
+    assert c.premium_fee_coin == approx(-0.0005) and c.premium_fee_usd == approx(-50)
+    assert c.close_fee_coin == approx(0) and c.close_fee_usd == approx(0)
+    # a fee in USDT: converted to coin at the trade's price
+    leg = LegInfo(status="open", side="short", opened_at=T0, size=1, fills=[
+        Fill(T0, "sell", 1, 0.01, -5.0, "USDT", 100_000)])
+    c = leg_cash(leg, ct_val=1.0, size_coin=1.0, px_at=NO_PX)
+    assert c.premium_fee_coin == approx(-0.00005) and c.premium_fee_usd == approx(-5)
+
+
+def test_per_day_divides_by_whole_days_rounded_up():
+    """build 31 — a part of a day counts as a whole day (at least 1): the per-day amount never
+    exceeds the amount itself; the exact duration / days left stay as they are."""
+    from app.domain.leg_cash import PremiumSpan, premium_left, premium_per_day, whole_days
+    assert [whole_days(d) for d in (0.01, 0.68, 1.0, 1.0000001, 1.02, 2.998, 3.0, 3.02)] == \
+        [1, 1, 1, 1, 2, 3, 3, 4]
+    assert whole_days(None) is None
+    # the reported box: +0.00073 BTC (premium − fees) with 0.68 days left → ÷ 1, not ÷ 0.68
+    end = T0 + 72 * H
+    p = premium_per_day([PremiumSpan(end - 72 * H, end, 0.00073, 42.69)])
+    left = premium_left(p, end - 0.68 * 24 * H)
+    assert left["days_left"] == approx(0.68) and left["days_left_whole"] == 1
+    assert left["coin_per_day_left"] == approx(0.00073)
+    assert left["usd_per_day_left"] == approx(42.69)
+    # a 2.998-day leg (opened 08:02, expiry 3 days later 08:00) → ÷ 3
+    q = premium_per_day([PremiumSpan(T0 + H / 30, T0 + 72 * H, 0.009, 540.0)])
+    assert 2.998 < q["days"] < 2.999 and q["per_days"] == 3
+    assert q["coin_per_day"] == approx(0.003) and q["usd_per_day"] == approx(180.0)
+    # a leg shorter than a day → ÷ 1
+    r = premium_per_day([PremiumSpan(T0, T0 + 5 * H, 0.0001, 6.0)])
+    assert r["per_days"] == 1 and r["coin_per_day"] == approx(0.0001)

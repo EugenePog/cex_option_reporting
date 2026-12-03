@@ -49,12 +49,6 @@ function pbSplitText(sp){                       // "C +5 −20 · P −17", "" w
     return xs.length ? `${t} ${xs.join(" ")}` : "";
   }).filter(Boolean).join(" · ");
 }
-function pbSplitRows(sp, coin){                 // hover lines: calls / puts, long · short
-  if (!sp || Object.values(sp).some(v => v == null)) return "";
-  const c = coin ? " " + escH(coin) : "";
-  return `<br>calls: long ${pbNum(sp.call_long)} · short ${pbNum(sp.call_short)}${c}` +
-         `<br>puts: long ${pbNum(sp.put_long)} · short ${pbNum(sp.put_short)}${c}`;
-}
 // the middle of the part of [t0, t1] that is on screen (or of the whole span when it is off screen)
 function pbMid(t0, t1, v0, v1){ const a = Math.max(t0, v0), b = Math.min(t1, v1); return a < b ? (a + b) / 2 : (t0 + t1) / 2; }
 function pbNiceStep(m){
@@ -72,12 +66,49 @@ const pbVal = (cv, uv, c) => `${pbSgnCoin(cv)}${c} · ${uv == null ? "USD n/a" :
 const PB_CLOSE = {"settlement": ["settlement", "settlement price"], "closing": ["closing", "closing prices"],
                   "value now": ["value now", "price now"], "closing + value now": ["closing + value now", "closing prices / price now"],
                   "settlement + closing": ["settlement + closing", "settlement / closing prices"]};
-function pbPnlRows(n, coin, oldUsd){
+// build 28: a box (fees = true) shows its fees on their own line — premium and closing without
+// them — to see how much they weigh on the result; build 30: a leg too. Until the pipeline has
+// filled the fee split (migration 0033) both fall back to premium − fees.
+// build 29: a box also shows closing (trades / settlement) and value now (open legs) apart — each
+// line only when the box has that part; premium + closing + value now + fees = the P&L.
+function pbPnlRows(n, coin, oldUsd, fees){
   if (!n) return oldUsd != null ? `<br>P&L ${usd(oldUsd, 2)} <span>(day rate)</span>` : "";
   const c = coin ? " " + escH(coin) : "", k = PB_CLOSE[n.close_kind] || PB_CLOSE.closing;
-  return `<br><b>P&L ${pbVal(n.coin, n.usd, c)}</b>` +
+  const head = `<br><b>P&L ${pbVal(n.coin, n.usd, c)}</b>`;
+  if (fees && n.has_closing !== undefined) {
+    const split = n.fees_coin != null, ck = PB_CLOSE[n.closing_kind] || PB_CLOSE.closing;
+    const wait = split ? "" : "; fees not split yet — the pipeline has not rebuilt gold with them";
+    return head +
+      (split ? `<br>&nbsp;· premium ${pbVal(n.premium_gross_coin, n.premium_gross_usd, c)} <i>(opening prices)</i>`
+             : `<br>&nbsp;· premium − fees ${pbVal(n.premium_coin, n.premium_usd, c)} <i>(opening prices${wait})</i>`) +
+      (n.has_closing ? `<br>&nbsp;· ${ck[0]} ${split ? pbVal(n.closed_gross_coin, n.closed_gross_usd, c)
+                                                    : pbVal(n.closed_coin, n.closed_usd, c)} <i>(${ck[1]})</i>` : "") +
+      (n.has_value ? `<br>&nbsp;· value now ${pbVal(n.value_coin, n.value_usd, c)} <i>(price now)</i>` : "") +
+      (split ? `<br>&nbsp;· fees ${pbVal(n.fees_coin, n.fees_usd, c)} <i>(trade prices)</i>` : "");
+  }
+  if (n.fees_coin != null)          // build 30: a leg shows premium and fees apart too (closing without fees)
+    return head +
+      `<br>&nbsp;· premium ${pbVal(n.premium_gross_coin, n.premium_gross_usd, c)} <i>(opening prices)</i>` +
+      `<br>&nbsp;· ${k[0]} ${pbVal(n.close_gross_coin, n.close_gross_usd, c)} <i>(${k[1]})</i>` +
+      `<br>&nbsp;· fees ${pbVal(n.fees_coin, n.fees_usd, c)} <i>(trade prices)</i>`;
+  return head +
     `<br>&nbsp;· premium − fees ${pbVal(n.premium_coin, n.premium_usd, c)} <i>(opening prices)</i>` +
     `<br>&nbsp;· ${k[0]} ${pbVal(n.close_coin, n.close_usd, c)} <i>(${k[1]})</i>`;
+}
+// build 27: a BOX's premium per day = premium − fees over the days LEFT (now → its end, the latest
+// expiry of its open legs): what option sales have to bring in a day to cover a deficit (−), or what a
+// surplus (+) lets spend. Legs keep theirs over their duration. Analyze: virtual legs count, as if
+// opened now (p.virtual_coin / _usd).
+// build 32: the per-day lines (box and leg) read "(premium − fees) per day" — what is divided.
+function pbPerDayLeft(p, c){
+  if (p.days_left == null) return "";
+  if (!(p.days_left > 0)) return `<br>(premium − fees) per day — <i>(box ended, no days left)</i>`;
+  if (p.coin_per_day_left == null) return "";
+  const what = p.coin_per_day_left < 0 ? "deficit to cover" : "surplus to spend";
+  // build 31: ÷ whole days left, rounded up (at least 1) — named as such
+  const n = p.days_left_whole ?? Math.max(1, Math.ceil(p.days_left - 1e-6));
+  return `<br>(premium − fees) per day ${pbVal(p.coin_per_day_left, p.usd_per_day_left, c)}` +
+    ` <i>(${plural(n, "day", "days")} left · ${what})</i>`;
 }
 function pbPremRows(p, coin, isBox, inPnl){
   if (!p) return "";
@@ -86,16 +117,31 @@ function pbPremRows(p, coin, isBox, inPnl){
   const span = isBox && p.start && p.end ? ` (${fmtUtc(p.start)} → ${fmtUtc(p.end)})` : "";
   const miss = p.n_missing ? `<br>${plural(p.n_missing, "leg", "legs")} without cash data yet` : "";
   if (p.coin == null) return `<br>premium − fees: no cash data yet<br>duration ${dur}${span}`;
-  return (inPnl ? "" : `<br>premium − fees ${pbVal(p.coin, p.usd, c)}`) +
+  const virt = p.virtual_coin != null;           // Analyze: the box's sum includes its virtual legs
+  return (inPnl && !virt ? "" : `<br>premium − fees ${pbVal(p.coin, p.usd, c)}` +
+      (virt ? ` <i>(incl. virtual ${pbVal(p.virtual_coin, p.virtual_usd, c)} now)</i>` : "")) +
     `<br>duration ${dur}${span}` +
-    (p.coin_per_day != null ? `<br>premium per day ${pbVal(p.coin_per_day, p.usd_per_day, c)}` : "") + miss;
+    (isBox && p.days_left !== undefined ? pbPerDayLeft(p, c)
+      : p.coin_per_day != null ? `<br>(premium − fees) per day ${pbVal(p.coin_per_day, p.usd_per_day, c)}` +
+        (p.per_days ? ` <i>(÷ ${plural(p.per_days, "day", "days")})</i>` : "") : "") + miss;
+}
+// build 28: "4 open (8 closed)", the sums of the OPEN legs only; no total, no date / strike rows
+// (the dates are in the duration row below, the strikes are on the chart)
+function pbBoxCounts(b){
+  const closed = b.n_closed_legs ?? (b.n_legs - b.n_open_legs - (b.n_stale_legs || 0));
+  const more = [`${closed} closed`, b.n_stale_legs ? `${b.n_stale_legs} gone from snapshots` : ""];
+  return `${b.n_open_legs} open (${more.filter(Boolean).join(", ")})`;
+}
+function pbOpenSplitRows(sp, coin){
+  if (!sp || Object.values(sp).some(v => v == null) || !Object.values(sp).some(v => v > 0)) return "";
+  const c = coin ? " " + escH(coin) : "";
+  return `<br>open calls: long ${pbNum(sp.call_long)} · short ${pbNum(sp.call_short)}${c}` +
+         `<br>open puts: long ${pbNum(sp.put_long)} · short ${pbNum(sp.put_short)}${c}`;
 }
 function pbBoxHover(b){
-  return `<b>${escH(b.legend)}</b><br>${b.n_legs} legs (${b.n_open_legs} open) · total ${escH(b.label)}` +
-    pbSplitRows(b.split, b.coin) +
-    `<br>${fmtUtc(b.started_at)} → ${fmtUtc(b.ends_at)}` +
-    `<br>strikes ${fmtPx(b.strike_lo)} – ${fmtPx(b.strike_hi)}` +
-    pbPnlRows(b.pnl, b.coin, b.net_pnl_usd) + pbPremRows(b.premium, b.coin, true, !!b.pnl) +
+  return `<b>${escH(b.legend)}</b><br>${pbBoxCounts(b)}` +
+    pbOpenSplitRows(b.split_open, b.coin) +
+    pbPnlRows(b.pnl, b.coin, b.net_pnl_usd, true) + pbPremRows(b.premium, b.coin, true, !!b.pnl) +
     (b.n_virtual ? `<br><i>${plural(b.n_virtual, "virtual leg", "virtual legs")} (Analyze)</i>` : "");
 }
 function pbLegHover(l, b){

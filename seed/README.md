@@ -96,6 +96,8 @@ the error names the file and line.
   notifications** editor is overwritten by the next `make seed` if the CSV still has the old values
   for that asset + code — change it there too. (Build 22: the build 16 *Settings → Position hedged*
   table `hedged_position` is gone — Q is set per box, `strategy.csv` `hedged_qty` / `hedged_ccy`.)
+- **Settings → Accounts** (build 34) edits `user.display_name` and `subaccount.display_name` in the
+  database. `make seed` writes the CSVs' display names back — change the CSVs too.
 - `cex_account` credential columns are not in the CSVs — the collector reads `<LABEL>_*` from
   `.env`. Do **not** put API keys in these files (they're in git).
 - `seed/*.csv` directly in `seed/` (the old place) are no longer loaded; the loader warns about them.
@@ -169,23 +171,25 @@ the pipeline logs a warning naming the missing row.
 
 **`notification_setting`** — Telegram alerts for the boxes of Dashboard graph ① (migration 0022)
 
-One row per **asset × code**; every account and box of that asset uses it. The alerts worker
+One row per **asset × code**; every account and box of that asset uses it. 🆕 build 35: the equity
+codes i / j are not per asset — their rows have `asset` = `USD` and apply to every active sub-account. The alerts worker
 (`python -m app.cli worker --loop`, pm2 `worker`) reads the table on every check, so a change in the
 DB takes effect within a minute — no restart. An asset without rows gets no alerts.
 
 | column | allowed values |
 |---|---|
-| `asset` | the option underlying / index, e.g. `BTC-USD` (same as `underlying` elsewhere) |
-| `code` | `top_strike` (a, critical tier: price ≥ top strike − X %), `bottom_strike` (b, critical: price ≤ bottom strike + Y %), `near_top_pct` (c, early tier: price ≥ top − X %), `near_bottom_pct` (d, early: price ≤ bottom + Y %), `last_expiry` (e, critical: time ≥ last expiry − N days), `last_expiry_days` (f, early: time ≥ last expiry − N days), build 17: `no_data_warning` (g: no fresh index price for X min — the worker can't check the asset), `no_data_error` (h: the same, critical) |
-| `threshold` | 0–100, used by **every** code (build 7): X / Y in **percent** for a–d (e.g. `2` = 2 % from the strike towards the inside of the box; `0` = at the strike), N in **days** for e / f (may be fractional, `0.5` = 12 h; `0` = at the expiry). Defaults: a, b, e `0`; c, d `2`; f `1`. Build 17: g / h use **minutes**, 1–1440 (defaults g `10`, h `30`) |
+| `asset` | the option underlying / index, e.g. `BTC-USD` (same as `underlying` elsewhere); 🆕 build 35: `USD` for `equity_warning` / `equity_critical` (and only for them) |
+| `code` | `top_strike` (a, critical tier: price ≥ top strike − X %), `bottom_strike` (b, critical: price ≤ bottom strike + Y %), `near_top_pct` (c, early tier: price ≥ top − X %), `near_bottom_pct` (d, early: price ≤ bottom + Y %), `last_expiry` (e, critical: time ≥ last expiry − N days), `last_expiry_days` (f, early: time ≥ last expiry − N days), build 17: `no_data_warning` (g: no fresh index price for X min — the worker can't check the asset), `no_data_error` (h: the same, critical), 🆕 build 35: `equity_warning` (i: a sub-account's equity in USD — graph ② — < X USD), `equity_critical` (j: the same, critical) |
+| `threshold` | 0–100, used by **every** code (build 7): X / Y in **percent** for a–d (e.g. `2` = 2 % from the strike towards the inside of the box; `0` = at the strike), N in **days** for e / f (may be fractional, `0.5` = 12 h; `0` = at the expiry). Defaults: a, b, e `0`; c, d `2`; f `1`. Build 17: g / h use **minutes**, 1–1440 (defaults g `10`, h `30`). Build 35: i / j use **USD**, 0–1 000 000 000 (defaults i `200000`, j `50000`) |
 | `is_enabled` | `true` / `false` — on / off |
-| `is_critical` | `true` / `false` — critical messages start with 🔴 **CRITICAL** (Telegram has no red text), others with 🟡; default true for a, b, e, h |
+| `is_critical` | `true` / `false` — critical messages start with 🔴 **CRITICAL** (Telegram has no red text), others with 🟡; default true for a, b, e, h, j |
 | `note` | free text |
 
 The migration already inserts the six BTC-USD rows (all on; a, b, e critical; X = Y = 2; N = 1), so
 seeding this file is only needed to change them or add assets (e.g. six more rows for `ETH-USD`).
 Build 17: migration 0026 adds g (10 min) and h (30 min, critical) for every asset that already has
-settings, so `seed/common/notification_setting.csv` now has eight BTC-USD rows.
+settings, so `seed/common/notification_setting.csv` now has eight BTC-USD rows. 🆕 Build 35: migration
+0034 adds the two USD rows (i 200 000, j 50 000 critical, both on); the CSV has them too (ten rows).
 
 ### `strategy_rule.match_json` vocabulary
 

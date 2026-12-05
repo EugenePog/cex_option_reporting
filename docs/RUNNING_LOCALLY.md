@@ -723,10 +723,56 @@ pm2 restart web
   PnL panel, so it follows the legend (boxes on / off), the two switches and, on Analyze, the
   virtual legs and Q. Above the current price: the share of the coin's profit the options give
   up; below it: the share of the loss they cover. Clipped to −100 … +100 %; green = the options
-  help, brown = they cost; faded near the current price where the move is smaller than the
-  premiums. Without Q it says *needs Q*.
+  help, brown = they cost; near the current price, where the move is smaller than the premiums,
+  the read-out tags it *premium zone* (rev 1: filled normally, no longer faded). Without Q it
+  says *needs Q*.
 - **Read-out:** hover or click the PnL / КСП panels — the *КСП* row gives the real value in words.
 - **Collapse:** *hide КСП ▸* above the panels; *◂ КСП* brings it back (remembered in this browser).
+
+### 10y. Settings → Accounts (build 34, no migration)
+
+```bash
+pm2 restart web
+```
+
+- **Where:** Settings → **Accounts** (admins). One row per sub-account with its user and exchange account.
+- **Editable:** the user's display name (shown top right) and the account's display name (the name
+  in every account selector). Enter / ✓ saves a cell, Esc / ✕ undoes it. Everything else, the
+  sub-account name included, is shown only.
+- **Seed:** `make seed` writes display names back from `seed/<env>/user.csv` / `subaccount.csv` —
+  change the CSVs too.
+- Check: `select action, target, at from core.audit_log where action like 'settings.%.update' order by at desc limit 10;`
+
+### 10z. Telegram alerts on a sub-account's equity (build 35, migration 0034)
+
+```bash
+make migrate                 # 0034: codes i / j + their two USD rows (on) + core.notification_account_state
+pm2 restart web worker
+```
+
+- **What:** for every **active** sub-account, the worker compares its equity in USD — the newest
+  point of Dashboard graph ② *Equity curve* for that account (`gold.balance_timeseries.equity_usd`)
+  — with two thresholds: **i `equity_warning`** equity < **200 000 USD** (🟡) and **j
+  `equity_critical`** equity < **50 000 USD** (🔴 CRITICAL).
+- **Once per crossing**, per sub-account: sent, then quiet until the equity is back at or above the
+  threshold (and at least `ALERTS_REARM_MINUTES` after the last message). When both are below at
+  once, only j is sent.
+- **Settings → Telegram notifications:** two rows with asset **USD · every sub-account** — change
+  the threshold (USD), switch them on / off or critical there. One row per code for all
+  sub-accounts; the API keeps their asset USD.
+- **How fresh:** the equity changes with each balance snapshot (hourly by default) and gold
+  rebuild; the message shows the snapshot time and its age.
+- Try it without sending: `python -m app.cli worker --dry-run` (prints what would go out now — with
+  the defaults, every active sub-account below 200 000 USD).
+- Check:
+  ```sql
+  select asset, code, threshold, is_enabled, is_critical from core.notification_setting where asset = 'USD';
+  -- the value each sub-account is checked against (= graph ②'s last point)
+  select distinct on (subaccount_id) subaccount_id, captured_at, round(equity_usd, 2)
+    from gold.balance_timeseries where equity_usd is not null order by subaccount_id, captured_at desc;
+  select subaccount_id, code, armed, last_sent_at, round(last_value, 2) from core.notification_account_state;
+  ```
+  (psql: `docker exec -i cex_pg psql -U cex -d cex_option_reporting` when `$DATABASE_URL` isn't set.)
 
 ## Running everything as services (pm2)
 

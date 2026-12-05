@@ -267,6 +267,11 @@ NOTIFICATION_CODES: tuple[str, ...] = (
     # OKX index failing and no stored candle that new). Per exchange × asset, not per box.
     "no_data_warning",   # g  no price for ≥ X min          X = threshold, minutes
     "no_data_error",     # h  no price for ≥ X min          X = threshold, minutes (critical)
+    # build 35 (0034): a sub-account's equity in USD (graph ② "Equity curve", the newest point of
+    # gold.balance_timeseries) is below X USD. Per sub-account; the row's asset is "USD" (one
+    # setting for every sub-account).
+    "equity_warning",    # i  equity < X USD                X = threshold, USD (default 200 000)
+    "equity_critical",   # j  equity < X USD                X = threshold, USD (default 50 000)
 )
 
 
@@ -292,7 +297,7 @@ class NotificationSetting(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     asset: Mapped[str] = mapped_column(String(32))              # 'BTC-USD'
     code: Mapped[str] = mapped_column(String(32))               # one of NOTIFICATION_CODES
-    threshold: Mapped[float] = mapped_column(Numeric, default=0)  # X / Y %, N days, X min (g / h)
+    threshold: Mapped[float] = mapped_column(Numeric, default=0)  # %, days, min (g/h), USD (i/j)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)   # on / off
     is_critical: Mapped[bool] = mapped_column(Boolean, default=False)  # 🔴 CRITICAL in the chat
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -343,6 +348,28 @@ class NotificationFeedState(Base):
     sent: Mapped[bool] = mapped_column(Boolean, default=False)     # a message went out this outage
     last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_value: Mapped[float | None] = mapped_column(Numeric, nullable=True)  # minutes without price
+    last_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class NotificationAccountState(Base):
+    """Alerts worker bookkeeping for the equity notifications (i / j) — app-written. Added in 0034.
+
+    One row per sub-account × code: `armed` until the message is sent; re-armed when the equity is
+    back at or above the threshold (a new message then waits ALERTS_REARM_MINUTES after the last).
+    """
+
+    __tablename__ = "notification_account_state"
+    __table_args__ = {"schema": CORE}
+
+    subaccount_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("core.subaccount.id"), primary_key=True)
+    code: Mapped[str] = mapped_column(String(32), primary_key=True)
+    armed: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_value: Mapped[float | None] = mapped_column(Numeric, nullable=True)   # equity USD when sent
+    last_snapshot_at: Mapped[datetime | None] = mapped_column(        # snapshot of that equity
+        DateTime(timezone=True), nullable=True)
     last_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

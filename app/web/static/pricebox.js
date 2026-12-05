@@ -618,21 +618,34 @@ function kspGrid(){
   pts.delete(s0); pts.add(Math.max(0, s0 - d)); pts.add(s0 + d);
   return [...pts].sort((a, b) => a - b);
 }
-// x / y of the five КСП traces: helps, costs, helps faded, costs faded, outline
+// x / y of the five КСП traces: helps, costs, helps faded, costs faded, outline.
+// 5 Dec: one polygon per run of segments of the same kind (0 → the curve → back to 0), not one thin
+// quad per grid step — Plotly simplifies a line to the pixels, and ~1600 quads thinner than a pixel
+// collapsed to nothing until the price axis was zoomed in (only the outline showed).
 function kspData(){
   const F = KSP_STYLE.map(() => ({x: [], y: []}));
   if (!kspOn()) return F;
   const s0 = PNL.h.ref_px, zone = kspZone(), grid = kspGrid(), K = grid.map(kspAt), out = F[4];
+  let run = null;                                // {f, y0, xs: [], ys: []} — the open polygon
+  const close = () => {
+    if (run) {
+      const {f, xs, ys} = run;
+      f.x.push(0, ...xs, 0, 0, null); f.y.push(ys[0], ...ys, ys[ys.length - 1], ys[0], null);
+    }
+    run = null;
+  };
   for (let i = 0; i < grid.length; i++) {
-    const a = grid[i - 1], b = grid[i];
-    if (i && a < s0 && b > s0) { out.x.push(null); out.y.push(null); }      // no line across S0
+    const a = grid[i - 1], b = grid[i], pole = i && a < s0 && b > s0;
+    if (pole) { out.x.push(null); out.y.push(null); }                       // no line across S0
     out.x.push(K[i] == null ? null : kspClip(K[i])); out.y.push(b);
-    if (!i || (a < s0 && b > s0) || K[i - 1] == null || K[i] == null) continue;
+    if (!i || pole || K[i - 1] == null || K[i] == null) { close(); continue; }
     const m = pnlAt((a + b) / 2), o = m.hedged - m.btc_only;
-    if (o === 0) continue;
+    if (o === 0) { close(); continue; }
     const f = F[(o > 0 ? 0 : 1) + (Math.abs(m.btc_only) < zone ? 2 : 0)];
-    f.x.push(0, kspClip(K[i - 1]), kspClip(K[i]), 0, 0, null); f.y.push(a, a, b, b, a, null);
+    if (!run || run.f !== f) { close(); run = {f, xs: [kspClip(K[i - 1])], ys: [a]}; }
+    run.xs.push(kspClip(K[i])); run.ys.push(b);
   }
+  close();
   return F;
 }
 function kspHead(){

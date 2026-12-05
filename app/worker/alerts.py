@@ -19,6 +19,11 @@ pm2 process `worker` (`python -m app.cli worker --loop`). One check (`run_once`)
      (live ticker, else stored candle) is older than the code's threshold — sent once per outage,
      "✅ … again" when a fresh price is back (core.notification_feed_state).
 
+  6. build 35: equity notifications (codes equity_warning / equity_critical, rows with asset
+     'USD', per active sub-account): the newest point of graph ② "Equity curve"
+     (gold.balance_timeseries.equity_usd) below the threshold in USD — sent once per crossing
+     (core.notification_account_state), re-armed when the equity is back at or above it.
+
 `dry_run` prints the messages instead and changes nothing. The loop runs every
 ALERTS_INTERVAL_SECONDS (default 60 s); an advisory try-lock keeps two workers from double-sending.
 """
@@ -31,21 +36,27 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db.base import session_scope
 from app.db.models_core import (
+    NotificationAccountState,
     NotificationFeedState,
     NotificationSetting,
     NotificationState,
     Strategy,
     Subaccount,
 )
-from app.db.models_gold import BoxShape
+from app.db.models_gold import BalanceTimeseries, BoxShape
 from app.db.models_gold import PositionLeg as GoldPositionLeg
 from app.db.models_silver import IndexCandle as SilverIndexCandle
 from app.domain.alerts import (
+    EQUITY_CODES,
+    AccountEquity,
+    AccountEvaluation,
+    AccountKey,
+    AccountState,
     AlertBox,
     Evaluation,
     Feed,
@@ -57,6 +68,7 @@ from app.domain.alerts import (
     State,
     StateKey,
     evaluate,
+    evaluate_equity,
     evaluate_no_data,
     is_alive,
     setup_message,
@@ -221,9 +233,50 @@ def load_feed_states(s, feeds: list[Feed]) -> dict[FeedKey, FeedState]:
             if (r.cex_code, r.asset) in pairs}
 
 
+def load_equity(s) -> list[AccountEquity]:
+    """build 35 — the newest graph ② equity point of every active sub-account that has one."""
+    B = BalanceTimeseries
+    last = (select(B.subaccount_id, func.max(B.captured_at).label("at"))
+            .where(B.equity_usd.isnot(None)).group_by(B.subaccount_id).subquery())
+    rows = s.execute(
+        select(B.subaccount_id, B.captured_at, B.equity_usd, Subaccount.cex_code)
+        .join(last, (last.c.subaccount_id == B.subaccount_id) & (last.c.at == B.captured_at))
+        .join(Subaccount, Subaccount.id == B.subaccount_id)
+        .where(Subaccount.is_active.is_(True), B.equity_usd.isnot(None))
+        .order_by(B.subaccount_id)).all()
+    if not rows:
+        return []
+    names = account_labels(s, {r[0] for r in rows})
+    return [AccountEquity(subaccount_id=sub, account=names.get(sub, str(sub)), cex_code=cex,
+                          equity_usd=float(eq), at=at if at.tzinfo else at.replace(tzinfo=UTC))
+            for sub, at, eq, cex in rows]
+
+
+def load_account_states(s, accounts: list[AccountEquity]) -> dict[AccountKey, AccountState]:
+    if not accounts:
+        return {}
+    subs = {a.subaccount_id for a in accounts}
+    return {(r.subaccount_id, r.code): AccountState(
+                armed=bool(r.armed), last_sent_at=r.last_sent_at, last_value=_num(r.last_value),
+                last_snapshot_at=r.last_snapshot_at, last_message=r.last_message)
+            for r in s.execute(select(NotificationAccountState).where(
+                NotificationAccountState.subaccount_id.in_(subs))).scalars()}
+
+
 # --------------------------------------------------------------------------- #
 # Writes
 # --------------------------------------------------------------------------- #
+def save_account_states(s, states: dict[AccountKey, AccountState], now: datetime) -> None:
+    for (sub, code), st in states.items():
+        values = dict(subaccount_id=sub, code=code, armed=st.armed, last_sent_at=st.last_sent_at,
+                      last_value=st.last_value, last_snapshot_at=st.last_snapshot_at,
+                      last_message=st.last_message, updated_at=now)
+        stmt = pg_insert(NotificationAccountState).values(**values)
+        s.execute(stmt.on_conflict_do_update(
+            index_elements=["subaccount_id", "code"],
+            set_={k: stmt.excluded[k] for k in values if k not in ("subaccount_id", "code")}))
+
+
 def save_feed_states(s, states: dict[FeedKey, FeedState], now: datetime) -> None:
     for (cex, asset, code), st in states.items():
         values = dict(cex_code=cex, asset=asset, code=code, armed=st.armed, sent=st.sent,
@@ -297,11 +350,13 @@ def run_once(now: datetime | None = None, dry_run: bool = False,
         grace = timedelta(hours=cfg.alerts_expiry_grace_hours)
         with session_scope() as s:
             settings = load_settings(s)
-            assets = {a for (a, _c), st in settings.items() if st.enabled}
-            if not assets:
+            # box codes per asset; the equity codes (build 35) are one 'USD' row each, no asset
+            assets = {a for (a, c), st in settings.items() if st.enabled and c not in EQUITY_CODES}
+            equity_on = any(st.enabled for (_a, c), st in settings.items() if c in EQUITY_CODES)
+            if not assets and not equity_on:
                 res.skipped = "no notification is switched on"
                 return res
-            boxes = load_boxes(s, assets, now, grace)
+            boxes = load_boxes(s, assets, now, grace) if assets else []
             states = load_states(s, boxes)
             alive = [b for b in boxes if is_alive(b, now)]
             res.boxes, res.alive = len(boxes), len(alive)
@@ -313,17 +368,26 @@ def run_once(now: datetime | None = None, dry_run: bool = False,
             # build 17: can the worker check at all? (no-data codes, per exchange × asset)
             feeds = price_feeds(s, alive, prices, now)
             fev: FeedEvaluation = evaluate_no_data(feeds, settings, load_feed_states(s, feeds), now)
+            # build 35: equity per sub-account (graph ②)
+            accounts = load_equity(s) if equity_on else []
+            aev: AccountEvaluation = evaluate_equity(
+                accounts, settings, load_account_states(s, accounts), now,
+                rearm=timedelta(minutes=cfg.alerts_rearm_minutes))
 
-        # the no-data messages first: they say the box alerts below may be missing
-        messages = [m.message for m in fev.messages] + [a.message for a in ev.alerts]
+        # the no-data messages first: they say the box alerts below may be missing; then the
+        # sub-account equity, then the boxes
+        messages = ([m.message for m in fev.messages] + [m.message for m in aev.messages]
+                    + [a.message for a in ev.alerts])
         if dry_run:
             res.dry_run = messages
             return res
 
         ok = send_many(messages) if messages else []
-        ok_feed, ok_box = ok[:len(fev.messages)], ok[len(fev.messages):]
+        n_feed, n_acct = len(fev.messages), len(aev.messages)
+        ok_feed, ok_acct, ok_box = ok[:n_feed], ok[n_feed:n_feed + n_acct], ok[n_feed + n_acct:]
         to_store = dict(ev.updates)
         feed_store = dict(fev.updates)
+        acct_store = dict(aev.updates)
         for fm, accepted in zip(fev.messages, ok_feed, strict=True):
             if accepted:
                 if fm.state_key is not None and fm.new_state is not None:
@@ -331,16 +395,23 @@ def run_once(now: datetime | None = None, dry_run: bool = False,
                 res.sent.append(fm.message)
             else:
                 res.failed.append(fm.message)       # not stored → tried again on the next check
+        for am, accepted in zip(aev.messages, ok_acct, strict=True):
+            if accepted:
+                acct_store[am.state_key] = am.new_state
+                res.sent.append(am.message)
+            else:
+                res.failed.append(am.message)
         for alert, accepted in zip(ev.alerts, ok_box, strict=True):
             if accepted:
                 to_store[alert.state_key] = alert.new_state
                 res.sent.append(alert.message)
             else:
                 res.failed.append(alert.message)
-        if to_store or feed_store:
+        if to_store or feed_store or acct_store:
             with session_scope() as s:
                 save_states(s, to_store, now)
                 save_feed_states(s, feed_store, now)
+                save_account_states(s, acct_store, now)
     if res.sent or res.failed:
         logger.info("alerts: %d sent, %d failed (%d alive boxes of %d)", len(res.sent),
                     len(res.failed), res.alive, res.boxes)

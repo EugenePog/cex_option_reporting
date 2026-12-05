@@ -13,6 +13,11 @@
       <span class="st-ico" aria-hidden="true">✈︎</span>
       <span><b>Telegram notifications</b></span>
     </button>
+    <!-- build 34 -->
+    <button type="button" class="st-item" data-panel="accounts">
+      <span class="st-ico" aria-hidden="true">◉</span>
+      <span><b>Accounts</b></span>
+    </button>
   </nav>
 
   <!-- right: the selected setting -->
@@ -26,9 +31,9 @@
     <div class="st-tablewrap">
       <table class="st-table" id="tg-table">
         <thead><tr>
-          <th>Asset</th>
+          <th title="The asset of the boxes (a–h); USD = the equity notifications i / j, one setting for every sub-account">Asset</th>
           <th>Notification</th>
-          <th title="a–d: X / Y percent from the strike towards the inside of the box · e / f: N days before the last expiry · 0 = at the strike / expiry · g / h: minutes without a fresh price">Threshold</th>
+          <th title="a–d: X / Y percent from the strike towards the inside of the box · e / f: N days before the last expiry · 0 = at the strike / expiry · g / h: minutes without a fresh price · i / j: a sub-account's equity in USD (graph ②)">Threshold</th>
           <th title="On / off">On</th>
           <th title="Critical messages start with 🔴 CRITICAL (Telegram can't color text); others with 🟡">Critical</th>
           <th>Note</th>
@@ -42,6 +47,29 @@
     <div class="st-foot">
       <b>Codes</b>
       <table class="st-codes" id="tg-codes"></table>
+    </div>
+  </section>
+
+  <!-- build 34: users → exchange accounts → sub-accounts; three columns editable -->
+  <section class="card st-main" id="panel-accounts" hidden>
+    <div class="st-ph">
+      <h2>Accounts</h2>
+      <span class="spacer"></span>
+    </div>
+    <p class="hint st-hint">One row per sub-account. Editable: the user's <b>display name</b> and the account's
+      <b>display name</b> — type, then Enter or ✓ to save, Esc or ✕ to undo. The account's display name is what the
+      Dashboard, Analyze and the Box builder show (empty = the sub-account name, or "main"). Note:
+      <code>make seed</code> writes display names back from the seed files — change them there too.</p>
+    <div class="st-tablewrap">
+      <table class="st-table ac-table" id="ac-table">
+        <thead><tr>
+          <th>User</th><th>Role</th><th>User display name</th><th title="core.user.is_active">Active</th>
+          <th>Exchange</th><th>Account label</th>
+          <th title="core.subaccount.subacct_name — empty = the main account">Sub-account name</th>
+          <th>Account display name</th><th title="core.subaccount.is_active">Active</th>
+        </tr></thead>
+        <tbody id="ac-body"><tr><td colspan="9" class="muted">Loading…</td></tr></tbody>
+      </table>
     </div>
   </section>
 </div>

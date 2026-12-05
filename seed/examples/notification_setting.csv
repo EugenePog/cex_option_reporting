@@ -7,3 +7,5 @@ BTC-USD,last_expiry,0,true,true,e: time reaches the last expiry of a box
 BTC-USD,last_expiry_days,1,true,false,f: time reaches last expiry - N days (N = threshold)
 BTC-USD,no_data_warning,10,true,false,g: no fresh price for X min (X = threshold, minutes)
 BTC-USD,no_data_error,30,true,true,h: no fresh price for X min (X = threshold, minutes)
+USD,equity_warning,200000,true,false,i: sub-account equity below X USD (graph ② equity curve; X = threshold, USD)
+USD,equity_critical,50000,true,true,j: sub-account equity below X USD (graph ② equity curve; X = threshold, USD)

@@ -25,6 +25,18 @@ and, if a g / h message went out, one "✅ alerts can check ASSET again" message
 when both are due, only h is sent. These codes are never suppressed by a box being switched off or
 not alive — only an asset without alive boxes is not checked (nothing to miss there).
 
+Build 35 — a sub-account's equity (per sub-account, one USD setting for all of them):
+
+    i  equity_warning    equity low      equity < X USD             X = threshold (default 200 000)
+    j  equity_critical   equity low      equity < X USD, critical   X = threshold (default 50 000)
+
+Equity = the newest point of graph ② "Equity curve" of the sub-account (gold.balance_timeseries
+.equity_usd — Σ usd_value of its balance snapshot). The rows have asset = EQUITY_SCOPE ('USD'):
+one row per code, checked against every active sub-account. Like a–d: DISARMED when sent, RE-ARMED
+once the equity is back at or above the threshold, a new message then waits `rearm` after the
+previous one; j covers i (when both are below, only j is sent and i is marked done). Not
+suppressed by any box switch — the check is about the sub-account, not a box.
+
 The box is the one graph ① draws (gold.box_shape: all legs of one strategy on one underlying): top /
 bottom = its highest / lowest strike, last expiry = its right edge. Only ALIVE boxes are watched —
 at least one leg still open: status open and not past its expiry (an option can't be open after it
@@ -53,12 +65,15 @@ from app.domain.boxes import Leg
 
 CODE_LETTER = {"top_strike": "a", "bottom_strike": "b", "near_top_pct": "c",
                "near_bottom_pct": "d", "last_expiry": "e", "last_expiry_days": "f",
-               "no_data_warning": "g", "no_data_error": "h"}
+               "no_data_warning": "g", "no_data_error": "h",
+               "equity_warning": "i", "equity_critical": "j"}
 PRICE_CODES = ("top_strike", "bottom_strike", "near_top_pct", "near_bottom_pct")
 TIME_CODES = ("last_expiry", "last_expiry_days")
 TOP_CODES = ("top_strike", "near_top_pct")          # level = top strike − X %, hit when price ≥
 BOTTOM_CODES = ("bottom_strike", "near_bottom_pct")  # level = bottom strike + Y %, hit when price ≤
 NO_DATA_CODES = ("no_data_warning", "no_data_error")    # g, h — per exchange × asset (build 17)
+EQUITY_CODES = ("equity_warning", "equity_critical")    # i, j — per sub-account (build 35)
+EQUITY_SCOPE = "USD"        # the `asset` of the i / j rows: one setting for every sub-account
 SUPPRESSED_BY = {"near_top_pct": "top_strike", "near_bottom_pct": "bottom_strike",
                  "last_expiry_days": "last_expiry"}
 
@@ -84,12 +99,20 @@ CODE_INFO: dict[str, dict] = {
                         "unit": "min", "critical": False, "default": 10, "min": 1, "max": 1440},
     "no_data_error": {"letter": "h", "label": "no fresh price for X min — alerts can't check",
                       "unit": "min", "critical": True, "default": 30, "min": 1, "max": 1440},
+    # build 35: a sub-account's equity in USD (graph ②), asset 'USD' = every sub-account
+    "equity_warning": {"letter": "i", "label": "sub-account equity < X USD (graph ② equity curve)",
+                       "unit": "USD", "critical": False, "default": 200000, "min": 0,
+                       "max": 1_000_000_000, "scope": "account"},
+    "equity_critical": {"letter": "j", "label": "sub-account equity < X USD (graph ② equity curve)",
+                        "unit": "USD", "critical": True, "default": 50000, "min": 0,
+                        "max": 1_000_000_000, "scope": "account"},
 }
 THRESHOLD_MIN, THRESHOLD_MAX = 0, 100
 
 
 def threshold_range(code: str) -> tuple[float, float]:
-    """Allowed threshold of a code: 0 … 100 (% or days), 1 … 1440 for the minute codes g / h."""
+    """Allowed threshold of a code: 0 … 100 (% or days), 1 … 1440 for the minute codes g / h,
+    0 … 1 000 000 000 USD for the equity codes i / j."""
     info = CODE_INFO.get(code, {})
     return info.get("min", THRESHOLD_MIN), info.get("max", THRESHOLD_MAX)
 
@@ -294,6 +317,10 @@ def fmt_num(v: float) -> str:
     return f"{v:g}"
 
 
+def fmt_usd(v: float) -> str:
+    return f"{v:,.0f}" if abs(v) >= 100 else f"{v:,.2f}"
+
+
 def fmt_utc(t: datetime) -> str:
     return t.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
 
@@ -494,4 +521,101 @@ def format_feed_back(feed: Feed, now: datetime, state: FeedState | None) -> str:
         f"✅ <b>{esc(f'alerts can check {feed.asset} again')}</b>",
         esc(f"{feed.cex_code} price back ({src}{at}){since}"),
         f"{fmt_utc(now)} · #no_data_ok",
+    ])
+
+
+# --------------------------------------------------------------------------- #
+# Equity notifications (build 35): a sub-account's equity in USD below a threshold
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class AccountEquity:
+    """The newest point of graph ② "Equity curve" of one sub-account."""
+    subaccount_id: int
+    account: str                    # account name, as on the Dashboard
+    cex_code: str
+    equity_usd: float
+    at: datetime                    # snapshot time (gold.balance_timeseries.captured_at)
+
+
+@dataclass(frozen=True)
+class AccountState:
+    armed: bool = True
+    last_sent_at: datetime | None = None
+    last_value: float | None = None              # equity USD when sent
+    last_snapshot_at: datetime | None = None
+    last_message: str | None = None
+
+
+AccountKey = tuple[int, str]        # subaccount_id, code
+
+
+@dataclass
+class AccountMessage:
+    equity: AccountEquity
+    setting: Setting
+    message: str
+    new_state: AccountState         # stored once Telegram accepted the message
+
+    @property
+    def state_key(self) -> AccountKey:
+        return (self.equity.subaccount_id, self.setting.code)
+
+
+@dataclass
+class AccountEvaluation:
+    messages: list[AccountMessage] = field(default_factory=list)
+    updates: dict[AccountKey, AccountState] = field(default_factory=dict)   # no message
+
+
+def equity_hit(eq: AccountEquity, setting: Setting) -> bool:
+    return eq.equity_usd < setting.threshold
+
+
+def evaluate_equity(accounts: list[AccountEquity], settings: dict[tuple[str, str], Setting],
+                    states: dict[AccountKey, AccountState], now: datetime,
+                    rearm: timedelta) -> AccountEvaluation:
+    """i / j for every sub-account: settings (EQUITY_SCOPE, code) → Setting; states: stored
+    core.notification_account_state rows."""
+    ev = AccountEvaluation()
+    own = {c: settings.get((EQUITY_SCOPE, c)) for c in EQUITY_CODES}
+    on = {c: st for c, st in own.items() if st is not None and st.enabled}
+    if not on:
+        return ev
+    crit = on.get("equity_critical")
+    for eq in accounts:
+        for code, st in on.items():
+            key: AccountKey = (eq.subaccount_id, code)
+            state = states.get(key, AccountState())
+            if not equity_hit(eq, st):                      # back at / above → re-arm
+                if not state.armed:
+                    ev.updates[key] = replace(state, armed=True)
+                continue
+            if not state.armed:
+                continue
+            if code == "equity_warning" and crit is not None and equity_hit(eq, crit):
+                ev.updates[key] = replace(state, armed=False)     # j covers i
+                continue
+            if state.last_sent_at is not None and now - state.last_sent_at < rearm:
+                continue                                    # re-armed too recently: wait
+            msg = format_equity(eq, st, now)
+            ev.messages.append(AccountMessage(eq, st, msg, replace(
+                state, armed=False, last_sent_at=now, last_value=eq.equity_usd,
+                last_snapshot_at=eq.at, last_message=msg)))
+    return ev
+
+
+def format_equity(eq: AccountEquity, setting: Setting, now: datetime) -> str:
+    """🔴 CRITICAL · Equity below X USD / 🟡 Equity below X USD — the account, the equity and its
+    snapshot time (with its age: graph ② gets a point per balance snapshot)."""
+    x = fmt_usd(setting.threshold)
+    head = f"Equity below {x} USD"
+    head = f"CRITICAL · {head}" if setting.critical else head
+    mark = CRITICAL_MARK if setting.critical else NORMAL_MARK
+    age = max(timedelta(0), now - eq.at)
+    return "\n".join([
+        f"{mark} <b>{esc(head)}</b>",
+        f"<b>{esc(eq.account)}</b> · {esc(eq.cex_code)}",
+        esc(f"Equity {fmt_usd(eq.equity_usd)} USD < {x} USD (graph ② equity curve)"),
+        esc(f"Balance snapshot {fmt_utc(eq.at)} ({fmt_span(age)} ago)"),
+        f"{fmt_utc(now)} · #{setting.code}",
     ])

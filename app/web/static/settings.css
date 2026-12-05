@@ -60,6 +60,27 @@
 .st-codes td.l{color:var(--text);font-weight:700;padding-right:10px}
 .st-codes code{color:#c7cdd6;font-size:12px}
 
+/* Accounts (build 34): one table, three columns editable in place */
+.st-hint{margin:0 0 10px;font-size:12.5px;line-height:1.5}
+.ac-table td{vertical-align:top}
+.ac-table td.ro{color:var(--muted)}
+.ac-table td.k{color:var(--text)}
+.ac-table .yn{font-size:12px;padding:1px 7px;border-radius:9px;background:#1c3a26;color:#8fdca6}
+.ac-table .yn.no{background:#3a1c1c;color:#f0a0a0}
+.ac-ed{display:flex;gap:4px;align-items:center;min-width:140px}
+.ac-ed input[type=text]{min-width:90px;width:100%}
+.ac-ed.dirty input{border-color:#4b7bd0;background:#151d2b}
+.ac-ed .st-btn{padding:4px 8px}
+.ac-msg{font-size:12px;margin-top:4px;line-height:1.4}
+.ac-msg.err{color:#f7a6a6}
+.ac-msg.warn{color:#f3c97a}
+.ac-msg.ok{color:#8fdca6}
+.ac-msg .st-btn{margin:4px 6px 0 0}
+.ac-table tr.grp td{border-top:1px solid #333b47}
 .st-toast{position:fixed;left:50%;transform:translateX(-50%);bottom:40px;z-index:60;background:#1b2028;border:1px solid #333b47;
   color:var(--text);border-radius:9px;padding:9px 14px;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
 .st-toast.ok{border-color:#1c4a2b} .st-toast.bad{border-color:#5b1e22;color:#f7a6a6}
+/* build 35: equity rows (i / j) — no asset, one USD setting for every sub-account */
+.st-table .scope{display:inline-block;line-height:1.2;padding:2px 0;color:var(--text)}
+.st-table .scope small{display:block;color:var(--muted);font-size:11px}
+.st-table input.th.usd{width:100px}

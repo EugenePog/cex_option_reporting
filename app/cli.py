@@ -6,7 +6,7 @@
     python -m app.cli backfill           # collect full available history once (manual)
     python -m app.cli index-candles [--since YYYY-MM-DD]  # BTC-USD 1m index candles (gaps only)
     python -m app.cli pipeline [--stage silver|gold|all] [--loop]  # transforms (default: all)
-    python -m app.cli worker  [--loop] [--dry-run] [--test]  # Telegram alerts for graph ① boxes
+    python -m app.cli worker  [--loop] [--dry-run] [--test]  # Telegram alerts: graph ① boxes, equity
 """
 from __future__ import annotations
 
@@ -265,6 +265,7 @@ def worker(
     top / bottom strike reached or near — X / Y % from the strike — and last expiry reached or near —
     N days before it; each with its own threshold, on/off, critical or not). Only boxes with at
     least one open leg and alerts switched on are watched. Telegram: TELEGRAM_BOT_TOKEN / _CHAT_ID.
+    Build 35: also each active sub-account's equity in USD (graph ②) below the i / j thresholds.
     """
     setup_logging()
     from app.worker import alerts, notifier

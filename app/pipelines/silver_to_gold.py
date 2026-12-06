@@ -16,6 +16,26 @@ Exception: gold.index_candle (index price bars for the "Price with strategy boxe
 data that only grows, so it is updated incrementally — each run recomputes only the 1h / 4h / 1d /
 1do bars that received new 1-minute candles in silver (see _build_index_candles).
 
+Build 36 — speed, same results. Still a full rebuild, but Postgres does the heavy lifting:
+  * the "latest" and "per day" lookups run in SQL and return only the rows they need, instead of
+    loading silver.position_snapshot in full as ORM objects six times and silver.balance_snapshot
+    twice: the newest snapshot per sub-account (`_latest_positions`, once, shared by
+    position_current, greeks_by_expiry and strategy_summary), the coin → USD day rates
+    (`_CoinUsd`: DISTINCT ON), the end-of-day unrealized PnL of pnl_daily / asset_pnl_daily (only
+    the rows of the last snapshot of each key and day) and the end-of-day equity (`_eod_equity`);
+  * the three minute-level tables (balance_timeseries, asset_balance_timeseries, underlying_price)
+    are filled by one INSERT … SELECT each — no row passes through Python;
+  * every other table is written with one COPY (`_bulk_insert`) instead of ORM `s.add()` per row,
+    with numeric values converted exactly as the ORM inserts did (see `_num_text`);
+  * silver.closed_position is read once per run; each step logs its rows and seconds.
+Day boundaries are unchanged: `captured_at::date` in SQL and `captured_at.date()` in Python both use
+the database session's time zone (UTC on the standard Postgres image).
+
+Two outputs change, both in tables nothing reads yet. Rows were added with autoflush off, so
+`_eod_equity` read gold.balance_timeseries before this run's rows were written (→ empty), and
+client_pnl_daily read pnl_daily the same way (→ no rows). Bulk writes land at once, so
+client_pnl_daily and the equity metrics of client / strategy / symbol performance are now filled.
+
 Definitions:
   * A "deal" = one silver.closed_position (realized, incl. expiry). realized_pnl is in the account
     settlement currency (coin) as OKX reports it.
@@ -25,18 +45,20 @@ Definitions:
 from __future__ import annotations
 
 import logging
+import math
+import time
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
+from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import Float, Numeric, func, select, text
 
 from app.db.base import session_scope
 from app.db.contract_sizes import load_contract_sizes
 from app.db.models_core import CexAccount, Subaccount
 from app.db.models_gold import (
-    AssetBalanceTimeseries,
     AssetPnlDaily,
-    BalanceTimeseries,
     BoxShape,
     ClientPerformance,
     ClientPnlDaily,
@@ -49,10 +71,8 @@ from app.db.models_gold import (
     StrategyPerformance,
     StrategySummary,
     SymbolPerformance,
-    UnderlyingPrice,
 )
 from app.db.models_silver import (
-    BalanceSnapshot,
     Bill,
     ClosedPosition,
     PositionLeg,
@@ -87,6 +107,55 @@ def _fl(v) -> float:
     return float(v) if v is not None else 0.0
 
 
+# --------------------------------------------------------------------------- #
+# Bulk writes (build 36)
+# --------------------------------------------------------------------------- #
+def _q(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _num_text(v: Any) -> str | None:
+    """A value for a `numeric` column as COPY text, stored exactly as the old ORM insert stored it.
+
+    The ORM sent a Python float as a float8 parameter and Postgres cast it to numeric with 15
+    significant digits (`float8_numeric`: "%.15g"); COPY of the plain float would keep 17 digits.
+    A Decimal (copied from silver) or an int went in exactly, scale included — so does str()."""
+    if v is None:
+        return None
+    if isinstance(v, float):
+        if math.isnan(v):
+            return "NaN"
+        if math.isinf(v):
+            return "Infinity" if v > 0 else "-Infinity"
+        return format(v, ".15g")
+    return str(v)
+
+
+def _bulk_insert(s, model, rows: list[dict]) -> int:
+    """Append `rows` (dicts with the same keys) to the model's table with one COPY, in the session's
+    transaction. Replaces `s.add(Model(**row))` per row; gold models have no Python-side defaults,
+    so the stored rows are the same."""
+    if not rows:
+        return 0
+    table = model.__table__
+    cols = list(rows[0])
+    numeric = {c.name for c in table.columns
+               if isinstance(c.type, Numeric) and not isinstance(c.type, Float)}
+    as_num = [c in numeric for c in cols]
+    raw = s.connection().connection.driver_connection      # the session's own connection
+    sql = f"COPY {table.fullname} ({', '.join(map(_q, cols))}) FROM STDIN"
+    with raw.cursor() as cur, cur.copy(sql) as cp:
+        for r in rows:
+            cp.write_row([_num_text(r[c]) if n else r[c]
+                          for c, n in zip(cols, as_num, strict=True)])
+    return len(rows)
+
+
+def _insert_select(s, sql: str) -> int:
+    """One INSERT … SELECT inside Postgres; returns the rows written."""
+    return max(s.execute(text(sql)).rowcount, 0)
+
+
 def _period_start(period: str, today: date) -> date:
     if period == "mtd":
         return today.replace(day=1)
@@ -110,9 +179,18 @@ def _close_type(closed_at: datetime | None, expiry: date | None) -> str:
 
 def run() -> dict[str, int]:
     """Rebuild all gold tables from silver. Returns {table: rows_written}."""
+    t_run = time.perf_counter()
     now = datetime.now(timezone.utc)
     today = now.date()
     counts: dict[str, int] = {}
+    secs: dict[str, float] = {}
+
+    def step(name: str, fn: Callable[[], Any]) -> Any:
+        """Run one step and remember how long it took (build 36: logged per table / input)."""
+        t0 = time.perf_counter()
+        out = fn()
+        secs[name] = time.perf_counter() - t0
+        return out
 
     with session_scope() as s:
         # subaccount -> user_id map
@@ -123,80 +201,168 @@ def run() -> dict[str, int]:
 
         # Empty gold for the rebuild (build 20: DELETE, not TRUNCATE — readers keep seeing the
         # previous gold until this transaction commits instead of waiting for it; see the docstring)
-        for t in _GOLD_TABLES:
-            s.execute(text(f"DELETE FROM gold.{t}"))
+        def delete_all() -> None:
+            for t in _GOLD_TABLES:
+                s.execute(text(f"DELETE FROM gold.{t}"))
+        step("(delete)", delete_all)
 
-        rates = _CoinUsd(s)  # coin→USD conversion for USD-denominated gold columns
-        counts["balance_timeseries"] = _build_balance_ts(s)
-        counts["asset_balance_timeseries"] = _build_asset_balance_ts(s)
-        eod = _eod_equity(s)  # end-of-day USD equity per (subaccount, day) — used by rollups
-        counts["position_current"] = _build_position_current(s)
-        counts["underlying_price"] = _build_underlying_price(s)
-        counts["expiry_settlement"] = _build_expiry_settlement(s)
-        counts["greeks_by_expiry"] = _build_greeks_by_expiry(s)
-        counts["strategy_summary"] = _build_strategy_summary(s, today)
+        # inputs shared by several tables, each read once (build 36)
+        rates = step("(coin rates)", lambda: _CoinUsd(s))   # coin→USD for USD-denominated columns
+        positions_now = step("(latest positions)", lambda: _latest_positions(s))
+        deals = step("(closed positions)",
+                     lambda: s.execute(select(ClosedPosition)).scalars().all())
+
+        counts["balance_timeseries"] = step("balance_timeseries", lambda: _build_balance_ts(s))
+        counts["asset_balance_timeseries"] = step("asset_balance_timeseries",
+                                                  lambda: _build_asset_balance_ts(s))
+        # end-of-day USD equity per (subaccount, day) — used by rollups
+        eod = step("(end-of-day equity)", lambda: _eod_equity(s))
+        counts["position_current"] = step("position_current",
+                                          lambda: _build_position_current(s, positions_now))
+        counts["underlying_price"] = step("underlying_price", lambda: _build_underlying_price(s))
+        counts["expiry_settlement"] = step("expiry_settlement",
+                                           lambda: _build_expiry_settlement(s))
+        counts["greeks_by_expiry"] = step("greeks_by_expiry",
+                                          lambda: _build_greeks_by_expiry(s, positions_now))
+        counts["strategy_summary"] = step(
+            "strategy_summary", lambda: _build_strategy_summary(s, today, positions_now, deals))
         sizes = load_contract_sizes(s)   # contract size per exchange (core.contract_size)
         # build 25: each leg's cash at operation-time prices, computed once — graph ① (position_leg)
         # and, for closed positions, the USD of ② (pnl_daily), ②b (asset_pnl_daily) and Analyze
         # (deal_ledger): premium + opening fees at the opening prices, closing / settlement at the
         # closing prices, as graph ①'s hover
         leg_rows = s.execute(select(PositionLeg)).scalars().all()
-        cash = _leg_cash_all(s, leg_rows, rates, sizes)
+        cash = step("(leg cash)", lambda: _leg_cash_all(s, leg_rows, rates, sizes))
         closed_cash = {lg.id: cash[lg.id] for lg in leg_rows
                        if lg.status == "closed" and lg.id in cash}
-        counts["asset_pnl_daily"] = _build_asset_pnl_daily(s, rates, closed_cash)
-        counts["deal_ledger"] = _build_deal_ledger(s, rates, closed_cash)
-        counts["position_leg"], legs = _build_position_leg(s, rates, sizes, leg_rows, cash)
-        counts["box_shape"] = _build_box_shape(s, legs, now)
-        counts["index_candle"] = _build_index_candles(s)
-        counts["pnl_daily"] = _build_pnl_daily(s, rates, closed_cash)
-        counts["client_pnl_daily"] = _build_client_pnl_daily(s, sub_user, eod)
-        counts.update(_build_performance(s, sub_user, today, now, eod))
+        counts["asset_pnl_daily"] = step(
+            "asset_pnl_daily", lambda: _build_asset_pnl_daily(s, rates, closed_cash, deals))
+        counts["deal_ledger"] = step("deal_ledger",
+                                     lambda: _build_deal_ledger(s, rates, closed_cash, deals))
+        counts["position_leg"], legs = step(
+            "position_leg", lambda: _build_position_leg(s, rates, sizes, leg_rows, cash))
+        counts["box_shape"] = step("box_shape", lambda: _build_box_shape(s, legs, now))
+        counts["index_candle"] = step("index_candle", lambda: _build_index_candles(s))
+        counts["pnl_daily"] = step("pnl_daily",
+                                   lambda: _build_pnl_daily(s, rates, closed_cash, deals))
+        counts["client_pnl_daily"] = step("client_pnl_daily",
+                                          lambda: _build_client_pnl_daily(s, sub_user, eod))
+        perf = step("(performance)",
+                    lambda: _build_performance(s, sub_user, today, now, eod, deals))
+        counts.update(perf)
+        t_commit = time.perf_counter()
+    secs["(commit)"] = time.perf_counter() - t_commit
 
     for t, n in counts.items():
-        logger.info("gold %s: %d rows", t, n)
+        if t in secs:
+            logger.info("gold %s: %d rows in %.2f s", t, n, secs[t])
+        else:
+            logger.info("gold %s: %d rows", t, n)
+    logger.info("gold inputs: %s", ", ".join(f"{k.strip('()')} {v:.2f} s"
+                                              for k, v in secs.items() if k.startswith("(")))
+    logger.info("gold done in %.1f s", time.perf_counter() - t_run)
     return counts
 
 
 # --------------------------------------------------------------------------- #
 def _latest_positions(s) -> list[PositionSnapshot]:
-    """Open positions from the most recent snapshot per subaccount."""
-    latest = dict(s.execute(
-        select(PositionSnapshot.subaccount_id, func.max(PositionSnapshot.captured_at))
-        .group_by(PositionSnapshot.subaccount_id)
-    ).all())
-    if not latest:
-        return []
-    rows = s.execute(select(PositionSnapshot)).scalars().all()
-    return [r for r in rows if latest.get(r.subaccount_id) == r.captured_at
-            and _fl(r.size) != 0]
+    """Open positions from the most recent snapshot per subaccount.
+
+    build 36: one query returns only the rows of each sub-account's newest captured_at (before: the
+    whole table as ORM objects, three times per run), in id order."""
+    latest = (select(PositionSnapshot.subaccount_id,
+                     func.max(PositionSnapshot.captured_at).label("cap"))
+              .group_by(PositionSnapshot.subaccount_id).subquery())
+    rows = s.execute(
+        select(PositionSnapshot)
+        .join(latest, (latest.c.subaccount_id == PositionSnapshot.subaccount_id)
+              & (latest.c.cap == PositionSnapshot.captured_at))
+        .order_by(PositionSnapshot.id)
+    ).scalars().all()
+    return [r for r in rows if _fl(r.size) != 0]
 
 
 def _build_balance_ts(s) -> int:
-    # equity per (subaccount, captured_at) = sum of usd_value across ccy
-    agg = s.execute(
-        select(BalanceSnapshot.subaccount_id, BalanceSnapshot.captured_at,
-               func.sum(BalanceSnapshot.usd_value))
-        .group_by(BalanceSnapshot.subaccount_id, BalanceSnapshot.captured_at)
-    ).all()
-    for sub_id, cap, eq in agg:
-        s.add(BalanceTimeseries(subaccount_id=sub_id, captured_at=cap, equity_usd=eq))
-    return len(agg)
+    # equity per (subaccount, captured_at) = sum of usd_value across ccy (build 36: INSERT … SELECT)
+    return _insert_select(s, """
+        INSERT INTO gold.balance_timeseries (subaccount_id, captured_at, equity_usd)
+        SELECT subaccount_id, captured_at, sum(usd_value)
+          FROM silver.balance_snapshot
+         GROUP BY subaccount_id, captured_at""")
 
 
 def _build_asset_balance_ts(s) -> int:
-    # per-asset (coin) balance timeseries straight from silver.balance_snapshot
-    rows = s.execute(select(BalanceSnapshot)).scalars().all()
-    for b in rows:
-        s.add(AssetBalanceTimeseries(
-            subaccount_id=b.subaccount_id, ccy=b.ccy, captured_at=b.captured_at,
-            amount=b.total, usd_value=b.usd_value))
-    return len(rows)
+    # per-asset (coin) balance timeseries straight from silver.balance_snapshot (build 36: in SQL)
+    return _insert_select(s, """
+        INSERT INTO gold.asset_balance_timeseries (subaccount_id, ccy, captured_at, amount,
+                                                   usd_value)
+        SELECT subaccount_id, ccy, captured_at, total, usd_value
+          FROM silver.balance_snapshot""")
 
 
 def _asset_of(underlying: str | None) -> str | None:
     """Settlement asset of an option = base of the underlying (BTC-USD -> BTC)."""
     return underlying.split("-")[0] if underlying else None
+
+
+# build 36 — the per-day lookups, in SQL. `captured_at::date` uses the session time zone, exactly as
+# `captured_at.date()` on the datetimes psycopg returns did. The base coin of an underlying is
+# split_part(underlying, '-', 1), as `_asset_of`; an empty underlying has none.
+_DAY_RATE_SQL = """
+    SELECT DISTINCT ON (subaccount_id, ccy, captured_at::date)
+           subaccount_id, ccy, captured_at::date AS d, usd_value, total
+      FROM silver.balance_snapshot
+     WHERE total IS NOT NULL AND total <> 0 AND usd_value IS NOT NULL AND captured_at IS NOT NULL
+     ORDER BY subaccount_id, ccy, captured_at::date, captured_at DESC"""
+
+_DAY_INDEX_SQL = """
+    SELECT DISTINCT ON (subaccount_id, split_part(underlying, '-', 1), captured_at::date)
+           subaccount_id, split_part(underlying, '-', 1) AS base, captured_at::date AS d, idx_px
+      FROM silver.position_snapshot
+     WHERE underlying IS NOT NULL AND underlying <> '' AND idx_px IS NOT NULL
+       AND captured_at IS NOT NULL
+     ORDER BY subaccount_id, split_part(underlying, '-', 1), captured_at::date, captured_at DESC,
+              id"""
+
+# rows of the last position snapshot of each (subaccount, coin, day) — asset_pnl_daily's
+# end-of-day unrealized PnL — in id order
+_EOD_UPL_BY_COIN_SQL = """
+    WITH k AS (
+        SELECT subaccount_id, split_part(underlying, '-', 1) AS ccy, captured_at::date AS d,
+               max(captured_at) AS cap
+          FROM silver.position_snapshot
+         WHERE underlying IS NOT NULL AND underlying <> '' AND captured_at IS NOT NULL
+         GROUP BY 1, 2, 3)
+    SELECT k.subaccount_id, k.ccy, k.d, p.upl, p.idx_px, p.underlying, p.captured_at
+      FROM k
+      JOIN silver.position_snapshot p
+        ON p.subaccount_id = k.subaccount_id AND p.captured_at = k.cap
+       AND p.underlying IS NOT NULL AND p.underlying <> ''
+       AND split_part(p.underlying, '-', 1) = k.ccy
+     ORDER BY p.id"""
+
+# the same per (subaccount, strategy, day) — pnl_daily's end-of-day unrealized PnL (strategy may be
+# NULL: one key, as in the Python dict)
+_EOD_UPL_BY_STRATEGY_SQL = """
+    WITH k AS (
+        SELECT subaccount_id, strategy_id, captured_at::date AS d, max(captured_at) AS cap
+          FROM silver.position_snapshot
+         WHERE captured_at IS NOT NULL
+         GROUP BY 1, 2, 3)
+    SELECT k.subaccount_id, k.strategy_id, k.d, p.upl, p.idx_px, p.underlying, p.captured_at
+      FROM k
+      JOIN silver.position_snapshot p
+        ON p.subaccount_id = k.subaccount_id AND p.captured_at = k.cap
+       AND p.strategy_id IS NOT DISTINCT FROM k.strategy_id
+     ORDER BY p.id"""
+
+# end-of-day USD equity: the last gold.balance_timeseries point of each (subaccount, day)
+_EOD_EQUITY_SQL = """
+    SELECT DISTINCT ON (subaccount_id, captured_at::date)
+           subaccount_id, captured_at::date AS d, equity_usd
+      FROM gold.balance_timeseries
+     WHERE captured_at IS NOT NULL
+     ORDER BY subaccount_id, captured_at::date, captured_at DESC"""
 
 
 class _CoinUsd:
@@ -207,25 +373,15 @@ class _CoinUsd:
     Missing exact days fall back to the nearest known day for that (subaccount, ccy)."""
 
     def __init__(self, s):
-        best: dict[tuple, tuple[datetime, float]] = {}  # (sub,ccy,day) -> (captured_at, rate)
-        for b in s.execute(select(BalanceSnapshot)).scalars():
-            tot = _fl(b.total)
-            if b.captured_at is None or tot == 0 or b.usd_value is None:
-                continue
-            k = (b.subaccount_id, b.ccy, b.captured_at.date())
-            if k not in best or b.captured_at > best[k][0]:
-                best[k] = (b.captured_at, _fl(b.usd_value) / tot)
-        self._rate = {k: v[1] for k, v in best.items()}
-        idx: dict[tuple, tuple[datetime, float]] = {}
-        for p in s.execute(select(PositionSnapshot)).scalars():
-            base = _asset_of(p.underlying)
-            if base is None or p.idx_px is None or p.captured_at is None:
-                continue
-            k = (p.subaccount_id, base, p.captured_at.date())
-            if k not in idx or p.captured_at > idx[k][0]:
-                idx[k] = (p.captured_at, _fl(p.idx_px))
-        for k, v in idx.items():
-            self._rate.setdefault(k, v[1])
+        # build 36: Postgres picks the last row per (subaccount, ccy, day) — DISTINCT ON — instead
+        # of Python scanning both snapshot tables; the rate itself is still computed here, as before
+        self._rate: dict[tuple, float] = {}
+        for sub_id, ccy, d, usd, tot in s.execute(text(_DAY_RATE_SQL)):
+            self._rate[(sub_id, ccy, d)] = _fl(usd) / _fl(tot)
+        # fallback for option settlement coins: the index price of the day's last position snapshot
+        # (on the same captured_at the lowest id wins — the first row the old scan met)
+        for sub_id, base, d, idx_px in s.execute(text(_DAY_INDEX_SQL)):
+            self._rate.setdefault((sub_id, base, d), _fl(idx_px))
         # per (sub,ccy) sorted days for nearest-day fallback
         self._by_cc: dict[tuple, list[tuple[date, float]]] = defaultdict(list)
         for (sub, ccy, d), r in self._rate.items():
@@ -266,13 +422,26 @@ def _upl_usd(p, rates: _CoinUsd) -> float:
     return _fl(p.upl) * rates.rate(p.subaccount_id, _asset_of(p.underlying), p.captured_at.date())
 
 
-def _build_asset_pnl_daily(s, rates: _CoinUsd, closed_cash: dict[int, LegCash]) -> int:
+def _eod_upl(s, sql: str, rates: _CoinUsd) -> dict[tuple, tuple[float, float]]:
+    """End-of-day unrealized PnL (coin, USD) per (subaccount, key, day) = the sum over the rows of
+    that key's last snapshot of the day. build 36: Postgres returns only those rows (`sql`); the
+    sums run here, in the same order and with the same arithmetic as before."""
+    level: dict[tuple, tuple[float, float]] = {}
+    for p in s.execute(text(sql)):
+        k = (p[0], p[1], p[2])
+        cur = level.get(k, (0.0, 0.0))
+        level[k] = (cur[0] + _fl(p.upl), cur[1] + _upl_usd(p, rates))
+    return level
+
+
+def _build_asset_pnl_daily(s, rates: _CoinUsd, closed_cash: dict[int, LegCash],
+                           deals: list[ClosedPosition]) -> int:
     # coin-denominated. OKX realizedPnl already NETS fees (= pnl + fee + funding), so it IS net_pnl;
     # gross realized is derived as net - fees (fee is negative), and fees are shown separately.
     # build 25: USD as graph ① (operation-time prices, `_deal_usd`; unrealized at the snapshot's
     # index price) instead of × the day rate
     agg: dict[tuple, dict] = defaultdict(lambda: dict(net=0.0, fee=0.0, net_usd=0.0, fee_usd=0.0))
-    for cp in s.execute(select(ClosedPosition)).scalars():
+    for cp in deals:
         if not cp.closed_at or not cp.ccy:
             continue
         k = (cp.subaccount_id, cp.ccy, cp.closed_at.date())
@@ -283,44 +452,32 @@ def _build_asset_pnl_daily(s, rates: _CoinUsd, closed_cash: dict[int, LegCash]) 
         agg[k]["fee_usd"] += fee_usd
 
     # end-of-day unrealized (coin, USD) per (subaccount, asset, day) from position snapshots
-    eod: dict[tuple, dict[datetime, tuple[float, float]]] = defaultdict(dict)
-    for p in s.execute(select(PositionSnapshot)).scalars():
-        ccy = _asset_of(p.underlying)
-        if p.captured_at is None or ccy is None:
-            continue
-        k = (p.subaccount_id, ccy, p.captured_at.date())
-        cur = eod[k].get(p.captured_at, (0.0, 0.0))
-        eod[k][p.captured_at] = (cur[0] + _fl(p.upl), cur[1] + _upl_usd(p, rates))
-    eod_level = {k: v[max(v)] for k, v in eod.items()}
+    eod_level = _eod_upl(s, _EOD_UPL_BY_COIN_SQL, rates)
 
     keys = set(agg) | set(eod_level)
+    rows = []
     for (sub_id, ccy, d) in keys:
         a = agg.get((sub_id, ccy, d), {})
         net, fees = a.get("net", 0.0), a.get("fee", 0.0)
         net_usd, fees_usd = a.get("net_usd", 0.0), a.get("fee_usd", 0.0)
         upl, upl_usd = eod_level.get((sub_id, ccy, d), (None, None))
-        s.add(AssetPnlDaily(
+        rows.append(dict(
             subaccount_id=sub_id, ccy=ccy, date=d, realized_pnl=net - fees,
             unrealized_pnl=upl, fees=fees, net_pnl=net,
             realized_pnl_usd=net_usd - fees_usd, unrealized_pnl_usd=upl_usd,
             fees_usd=fees_usd, net_pnl_usd=net_usd))
-    return len(keys)
+    return _bulk_insert(s, AssetPnlDaily, rows)
 
 
 def _build_underlying_price(s) -> int:
     # spot/forward per (subaccount, underlying, captured_at) from position snapshots
-    rows = s.execute(
-        select(PositionSnapshot.subaccount_id, PositionSnapshot.underlying,
-               PositionSnapshot.captured_at, func.max(PositionSnapshot.idx_px),
-               func.max(PositionSnapshot.fwd_px))
-        .where(PositionSnapshot.underlying.isnot(None), PositionSnapshot.idx_px.isnot(None))
-        .group_by(PositionSnapshot.subaccount_id, PositionSnapshot.underlying,
-                  PositionSnapshot.captured_at)
-    ).all()
-    for sub_id, uly, cap, idx, fwd in rows:
-        s.add(UnderlyingPrice(subaccount_id=sub_id, underlying=uly, captured_at=cap,
-                              idx_px=idx, fwd_px=fwd))
-    return len(rows)
+    # (build 36: INSERT … SELECT)
+    return _insert_select(s, """
+        INSERT INTO gold.underlying_price (subaccount_id, underlying, captured_at, idx_px, fwd_px)
+        SELECT subaccount_id, underlying, captured_at, max(idx_px), max(fwd_px)
+          FROM silver.position_snapshot
+         WHERE underlying IS NOT NULL AND idx_px IS NOT NULL
+         GROUP BY subaccount_id, underlying, captured_at""")
 
 
 def _build_expiry_settlement(s) -> int:
@@ -333,30 +490,24 @@ def _build_expiry_settlement(s) -> int:
         # all legs of an expiry share the same settlement px; keep the latest billed_at
         if key not in agg or (b.billed_at and agg[key][1] and b.billed_at > agg[key][1]):
             agg[key] = (_fl(b.px), b.billed_at)
-    for (sub_id, uly, exp), (px, at) in agg.items():
-        s.add(ExpirySettlement(subaccount_id=sub_id, underlying=uly, expiry=exp,
-                               settle_price=px, settled_at=at))
-    return len(agg)
+    return _bulk_insert(s, ExpirySettlement, [
+        dict(subaccount_id=sub_id, underlying=uly, expiry=exp, settle_price=px, settled_at=at)
+        for (sub_id, uly, exp), (px, at) in agg.items()])
 
 
-def _build_position_current(s) -> int:
-    n = 0
-    for p in _latest_positions(s):
-        s.add(PositionCurrent(
-            subaccount_id=p.subaccount_id, strategy_id=p.strategy_id, inst_id=p.inst_id,
-            underlying=p.underlying, opt_type=p.opt_type, strike=p.strike, expiry=p.expiry,
-            side=p.side, size=p.size, avg_px=p.avg_px, mark_px=p.mark_px, idx_px=p.idx_px,
-            fwd_px=p.fwd_px, upl=p.upl, fee=p.fee,
-            premium_usd=(p.notional_usd if p.notional_usd is not None else p.opt_val),
-            delta=p.delta_bs, gamma=p.gamma_bs, theta=p.theta_bs, vega=p.vega_bs, iv=p.iv,
-            captured_at=p.captured_at,
-        ))
-        n += 1
-    return n
+def _build_position_current(s, positions: list[PositionSnapshot]) -> int:
+    return _bulk_insert(s, PositionCurrent, [dict(
+        subaccount_id=p.subaccount_id, strategy_id=p.strategy_id, inst_id=p.inst_id,
+        underlying=p.underlying, opt_type=p.opt_type, strike=p.strike, expiry=p.expiry,
+        side=p.side, size=p.size, avg_px=p.avg_px, mark_px=p.mark_px, idx_px=p.idx_px,
+        fwd_px=p.fwd_px, upl=p.upl, fee=p.fee,
+        premium_usd=(p.notional_usd if p.notional_usd is not None else p.opt_val),
+        delta=p.delta_bs, gamma=p.gamma_bs, theta=p.theta_bs, vega=p.vega_bs, iv=p.iv,
+        captured_at=p.captured_at,
+    ) for p in positions])
 
 
-def _build_greeks_by_expiry(s) -> int:
-    positions = _latest_positions(s)
+def _build_greeks_by_expiry(s, positions: list[PositionSnapshot]) -> int:
     # bucket by (subaccount, strategy_or_None, underlying, expiry); also all-strategy roll-up
     buckets: dict[tuple, dict] = defaultdict(lambda: dict(
         d=0.0, g=0.0, t=0.0, v=0.0, n=0, prem=0.0, cap=None))
@@ -372,21 +523,19 @@ def _build_greeks_by_expiry(s) -> int:
     for p in positions:
         add((p.subaccount_id, p.strategy_id, p.underlying, p.expiry), p)   # per-strategy
         add((p.subaccount_id, None, p.underlying, p.expiry), p)            # all-strategy roll-up
-    for (sub_id, strat_id, uly, exp), b in buckets.items():
-        s.add(GreeksByExpiry(
-            subaccount_id=sub_id, strategy_id=strat_id, underlying=uly, expiry=exp,
-            net_delta=b["d"], net_gamma=b["g"], net_theta=b["t"], net_vega=b["v"],
-            open_positions=b["n"], premium_usd=b["prem"], captured_at=b["cap"],
-        ))
-    return len(buckets)
+    return _bulk_insert(s, GreeksByExpiry, [dict(
+        subaccount_id=sub_id, strategy_id=strat_id, underlying=uly, expiry=exp,
+        net_delta=b["d"], net_gamma=b["g"], net_theta=b["t"], net_vega=b["v"],
+        open_positions=b["n"], premium_usd=b["prem"], captured_at=b["cap"],
+    ) for (sub_id, strat_id, uly, exp), b in buckets.items()])
 
 
-def _build_strategy_summary(s, today: date) -> int:
-    positions = _latest_positions(s)
+def _build_strategy_summary(s, today: date, positions: list[PositionSnapshot],
+                            deals: list[ClosedPosition]) -> int:
     mtd_start = today.replace(day=1)
     # month-to-date realized per (subaccount, strategy)
     mtd_real: dict[tuple, float] = defaultdict(float)
-    for cp in s.execute(select(ClosedPosition)).scalars():
+    for cp in deals:
         if cp.closed_at and cp.closed_at.date() >= mtd_start:
             mtd_real[(cp.subaccount_id, cp.strategy_id)] += _fl(cp.realized_pnl)
 
@@ -397,25 +546,27 @@ def _build_strategy_summary(s, today: date) -> int:
         a["t"] += _fl(p.theta_bs); a["v"] += _fl(p.vega_bs); a["upl"] += _fl(p.upl)
 
     keys = set(agg) | set(mtd_real)
+    rows = []
     for (sub_id, strat_id) in keys:
         a = agg.get((sub_id, strat_id), {})
-        s.add(StrategySummary(
+        rows.append(dict(
             subaccount_id=sub_id, strategy_id=strat_id,
             open_positions=a.get("n", 0), net_delta=a.get("d", 0.0), net_gamma=a.get("g", 0.0),
             net_theta=a.get("t", 0.0), net_vega=a.get("v", 0.0), upl=a.get("upl", 0.0),
             mtd_pnl=mtd_real.get((sub_id, strat_id), 0.0) + a.get("upl", 0.0),
         ))
-    return len(keys)
+    return _bulk_insert(s, StrategySummary, rows)
 
 
-def _build_deal_ledger(s, rates: _CoinUsd, closed_cash: dict[int, LegCash]) -> int:
-    n = 0
-    for cp in s.execute(select(ClosedPosition)).scalars():
+def _build_deal_ledger(s, rates: _CoinUsd, closed_cash: dict[int, LegCash],
+                       deals: list[ClosedPosition]) -> int:
+    rows = []
+    for cp in deals:
         hold = None
         if cp.opened_at and cp.closed_at:
             hold = (cp.closed_at - cp.opened_at).days
         net_usd, fee_usd, basis = _deal_usd(cp, closed_cash, rates)   # build 25
-        s.add(DealLedger(
+        rows.append(dict(
             subaccount_id=cp.subaccount_id, strategy_id=cp.strategy_id, inst_id=cp.inst_id,
             underlying=cp.underlying, opt_type=cp.opt_type, strike=cp.strike, expiry=cp.expiry,
             side=cp.side, close_type=_close_type(cp.closed_at, cp.expiry), opened_at=cp.opened_at,
@@ -423,8 +574,7 @@ def _build_deal_ledger(s, rates: _CoinUsd, closed_cash: dict[int, LegCash]) -> i
             size=cp.size, fee=cp.fee, realized_pnl=cp.realized_pnl,
             realized_pnl_usd=net_usd, fees_usd=fee_usd, usd_basis=basis, hold_days=hold,
         ))
-        n += 1
-    return n
+    return _bulk_insert(s, DealLedger, rows)
 
 
 def _build_position_leg(s, rates: _CoinUsd, sizes: ContractSizes, rows,
@@ -436,7 +586,7 @@ def _build_position_leg(s, rates: _CoinUsd, sizes: ContractSizes, rows,
     and its size in coin (size × ct_val of its exchange / type / underlying from core.contract_size;
     NULL when there is no such row). Returns (row count, the legs as domain objects for
     box_shape)."""
-    n = 0
+    out: list[dict] = []
     legs: list[Leg] = []
     # rows = silver.position_leg, cash = their A / B / split (build 21; computed once in run())
     for lg in rows:
@@ -453,7 +603,7 @@ def _build_position_leg(s, rates: _CoinUsd, sizes: ContractSizes, rows,
         realized_usd = (_fl(lg.realized_pnl) * r_real
                         if lg.realized_pnl is not None and r_real is not None else None)
         upl_usd = _fl(lg.upl) * r_upl if lg.upl is not None else None
-        s.add(GoldPositionLeg(
+        out.append(dict(
             position_leg_id=lg.id, subaccount_id=lg.subaccount_id, strategy_id=lg.strategy_id,
             strategy_source=lg.strategy_source, rule_strategy_id=lg.rule_strategy_id,
             pos_id=lg.pos_id, pos_opened_at=lg.pos_opened_at, inst_id=lg.inst_id,
@@ -486,8 +636,7 @@ def _build_position_leg(s, rates: _CoinUsd, sizes: ContractSizes, rows,
             size=float(lg.size) if lg.size is not None else None, size_coin=size_coin, coin=coin,
             pnl_usd=realized_usd if realized_usd is not None else upl_usd,
         ))
-        n += 1
-    return n, legs
+    return _bulk_insert(s, GoldPositionLeg, out), legs
 
 
 def _opt(v) -> float | None:
@@ -507,7 +656,7 @@ def _leg_cash_all(s, rows, rates: _CoinUsd, sizes: ContractSizes) -> dict[int, L
         fills[f.position_leg_id].append(Fill(
             at=f.filled_at, side=f.side or "", size=float(f.size), price=float(f.price),
             fee=_fl(f.fee), fee_ccy=f.fee_ccy, idx_px=_opt(f.idx_px)))
-    s.flush()                                            # this run's expiry_settlement rows
+    s.flush()   # (build 36: no-op — this run's expiry_settlement rows are already COPYed)
     settle = {(e.subaccount_id, e.underlying, e.expiry): _opt(e.settle_price)
               for e in s.execute(select(ExpirySettlement)).scalars()}
 
@@ -588,16 +737,13 @@ def _leg_cash_all(s, rows, rates: _CoinUsd, sizes: ContractSizes) -> dict[int, L
 
 def _build_box_shape(s, legs: list[Leg], now: datetime) -> int:
     """One rectangle per (subaccount, strategy, underlying) — see app.domain.boxes.build_boxes."""
-    boxes = build_boxes(legs)
-    for b in boxes:
-        s.add(BoxShape(
-            subaccount_id=b.subaccount_id, strategy_id=b.strategy_id, underlying=b.underlying,
-            coin=b.coin, started_at=b.started_at, ends_at=b.ends_at, strike_lo=b.strike_lo,
-            strike_hi=b.strike_hi, n_legs=b.n_legs, n_open_legs=b.n_open_legs,
-            size_contracts=b.size_contracts, size_coin=b.size_coin, status=b.status,
-            net_pnl_usd=b.net_pnl_usd, leg_ids=b.leg_ids, updated_at=now,
-        ))
-    return len(boxes)
+    return _bulk_insert(s, BoxShape, [dict(
+        subaccount_id=b.subaccount_id, strategy_id=b.strategy_id, underlying=b.underlying,
+        coin=b.coin, started_at=b.started_at, ends_at=b.ends_at, strike_lo=b.strike_lo,
+        strike_hi=b.strike_hi, n_legs=b.n_legs, n_open_legs=b.n_open_legs,
+        size_contracts=b.size_contracts, size_coin=b.size_coin, status=b.status,
+        net_pnl_usd=b.net_pnl_usd, leg_ids=b.leg_ids, updated_at=now,
+    ) for b in build_boxes(legs)])
 
 
 _PG_INTERVAL = {"1h": "1 hour", "4h": "4 hours", "1d": "1 day", "1do": "1 day"}
@@ -649,13 +795,14 @@ def _build_index_candles(s) -> int:
     return total
 
 
-def _build_pnl_daily(s, rates: _CoinUsd, closed_cash: dict[int, LegCash]) -> int:
+def _build_pnl_daily(s, rates: _CoinUsd, closed_cash: dict[int, LegCash],
+                     deals: list[ClosedPosition]) -> int:
     # OKX realizedPnl already NETS fees (= pnl + fee + funding), so it IS net_pnl; gross realized
     # is derived as net - fees (fee is negative), fees shown separately. USD amounts convert each
     # closed position's coin PnL by that coin's rate at close (a strategy may mix settlement coins).
     agg: dict[tuple, dict] = defaultdict(
         lambda: dict(net=0.0, fee=0.0, net_usd=0.0, fee_usd=0.0))
-    for cp in s.execute(select(ClosedPosition)).scalars():
+    for cp in deals:
         if not cp.closed_at:
             continue
         d = cp.closed_at.date()
@@ -666,43 +813,32 @@ def _build_pnl_daily(s, rates: _CoinUsd, closed_cash: dict[int, LegCash]) -> int
         agg[k]["net_usd"] += net_usd
         agg[k]["fee_usd"] += fee_usd
 
-    # end-of-day unrealized level per (subaccount, strategy, day) from position snapshots (coin+USD)
-    eod: dict[tuple, dict[datetime, tuple[float, float]]] = defaultdict(dict)
-    for p in s.execute(select(PositionSnapshot)).scalars():
-        if p.captured_at is None:
-            continue
-        d = p.captured_at.date()
-        k = (p.subaccount_id, p.strategy_id, d)
-        cur = eod[k].get(p.captured_at, (0.0, 0.0))
-        eod[k][p.captured_at] = (cur[0] + _fl(p.upl), cur[1] + _upl_usd(p, rates))   # build 25
-    eod_level = {k: v[max(v)] for k, v in eod.items()}  # upl at the latest snapshot of the day
+    # end-of-day unrealized level per (subaccount, strategy, day) from position snapshots, coin and
+    # USD: upl at the latest snapshot of the day (build 25: USD at the snapshot's index price)
+    eod_level = _eod_upl(s, _EOD_UPL_BY_STRATEGY_SQL, rates)
 
     keys = set(agg) | set(eod_level)
+    rows = []
     for (sub_id, strat_id, d) in keys:
         a = agg.get((sub_id, strat_id, d), {})
         net, fees = a.get("net", 0.0), a.get("fee", 0.0)
         net_usd, fees_usd = a.get("net_usd", 0.0), a.get("fee_usd", 0.0)
         upl_coin, upl_usd = eod_level.get((sub_id, strat_id, d), (None, None))
-        s.add(PnlDaily(
+        rows.append(dict(
             subaccount_id=sub_id, strategy_id=strat_id, date=d,
             realized_pnl=net - fees, unrealized_pnl=upl_coin, fees=fees, net_pnl=net,
             realized_pnl_usd=net_usd - fees_usd, unrealized_pnl_usd=upl_usd,
             fees_usd=fees_usd, net_pnl_usd=net_usd,
         ))
-    return len(keys)
+    return _bulk_insert(s, PnlDaily, rows)
 
 
 def _eod_equity(s) -> dict[tuple[int, date], float]:
-    """End-of-day USD equity per (subaccount_id, day) = equity at the last snapshot that day."""
-    latest: dict[tuple[int, date], tuple[datetime, float]] = {}
-    for bt in s.execute(select(BalanceTimeseries)).scalars():
-        if bt.captured_at is None:
-            continue
-        key = (bt.subaccount_id, bt.captured_at.date())
-        cur = latest.get(key)
-        if cur is None or bt.captured_at > cur[0]:
-            latest[key] = (bt.captured_at, _fl(bt.equity_usd))
-    return {k: v[1] for k, v in latest.items()}
+    """End-of-day USD equity per (subaccount_id, day) = equity at the last snapshot that day.
+
+    build 36: DISTINCT ON in SQL, over the gold.balance_timeseries rows this run already wrote
+    (before, the ORM rows were not flushed yet, so this read an empty table)."""
+    return {(sub_id, d): _fl(eq) for sub_id, d, eq in s.execute(text(_EOD_EQUITY_SQL))}
 
 
 def _build_client_pnl_daily(s, sub_user: dict[int, int], eod: dict[tuple[int, date], float]) -> int:
@@ -721,12 +857,10 @@ def _build_client_pnl_daily(s, sub_user: dict[int, int], eod: dict[tuple[int, da
         if u is not None:
             agg[(u, d)]["eq"] += equity
 
-    for (u, d), a in agg.items():
-        s.add(ClientPnlDaily(
-            user_id=u, date=d, equity_usd=a["eq"] or None, realized_pnl=a["real"],
-            unrealized_pnl=a["upl"], fees=a["fee"], net_pnl=a["net"],
-        ))
-    return len(agg)
+    return _bulk_insert(s, ClientPnlDaily, [dict(
+        user_id=u, date=d, equity_usd=a["eq"] or None, realized_pnl=a["real"],
+        unrealized_pnl=a["upl"], fees=a["fee"], net_pnl=a["net"],
+    ) for (u, d), a in agg.items()])
 
 
 def _equity_series_for(eod: dict[tuple[int, date], float], subaccount_ids: set[int],
@@ -739,14 +873,16 @@ def _equity_series_for(eod: dict[tuple[int, date], float], subaccount_ids: set[i
     return [per_day[d] for d in sorted(per_day)]
 
 
-def _build_performance(s, sub_user, today, now, eod) -> dict[str, int]:
+def _build_performance(s, sub_user, today, now, eod,
+                       deals: list[ClosedPosition]) -> dict[str, int]:
     periods = ["mtd", "ytd", "all"]
-    deals = s.execute(select(ClosedPosition)).scalars().all()
     user_subs: dict[int, set[int]] = defaultdict(set)
     for sub_id, u in sub_user.items():
         user_subs[u].add(sub_id)
 
-    n_client = n_strategy = n_symbol = 0
+    client_rows: list[dict] = []
+    strategy_rows: list[dict] = []
+    symbol_rows: list[dict] = []
     for period in periods:
         start = _period_start(period, today)
         in_period = [d for d in deals if d.closed_at and d.closed_at.date() >= start]
@@ -760,13 +896,12 @@ def _build_performance(s, sub_user, today, now, eod) -> dict[str, int]:
         for u in user_subs:
             dm = deal_metrics(by_user.get(u, []))
             em = equity_metrics(_equity_series_for(eod, user_subs[u], start))
-            s.add(ClientPerformance(
+            client_rows.append(dict(
                 user_id=u, period=period, net_pnl=dm.net_pnl, return_pct=em.return_pct,
                 max_drawdown_pct=em.max_drawdown_pct, sharpe=em.sharpe, win_rate=dm.win_rate,
                 profit_factor=dm.profit_factor, avg_win=dm.avg_win, avg_loss=dm.avg_loss,
                 avg_pnl_per_deal=dm.avg_pnl_per_deal, n_deals=dm.n_deals, updated_at=now,
             ))
-            n_client += 1
 
         # --- strategy_performance ---
         by_strat: dict[tuple, list[float]] = defaultdict(list)
@@ -775,14 +910,13 @@ def _build_performance(s, sub_user, today, now, eod) -> dict[str, int]:
         for (sub_id, strat_id), pnls in by_strat.items():
             dm = deal_metrics(pnls)
             em = equity_metrics(_equity_series_for(eod, {sub_id}, start))
-            s.add(StrategyPerformance(
+            strategy_rows.append(dict(
                 user_id=sub_user.get(sub_id), subaccount_id=sub_id, strategy_id=strat_id,
                 period=period, net_pnl=dm.net_pnl, return_pct=em.return_pct,
                 max_drawdown_pct=em.max_drawdown_pct, win_rate=dm.win_rate,
                 profit_factor=dm.profit_factor, avg_win=dm.avg_win, avg_loss=dm.avg_loss,
                 avg_pnl_per_deal=dm.avg_pnl_per_deal, n_deals=dm.n_deals,
             ))
-            n_strategy += 1
 
         # --- symbol_performance ---
         by_symbol: dict[tuple, list[float]] = defaultdict(list)
@@ -791,12 +925,12 @@ def _build_performance(s, sub_user, today, now, eod) -> dict[str, int]:
         for (sub_id, uly), pnls in by_symbol.items():
             dm = deal_metrics(pnls)
             em = equity_metrics(_equity_series_for(eod, {sub_id}, start))
-            s.add(SymbolPerformance(
+            symbol_rows.append(dict(
                 user_id=sub_user.get(sub_id), subaccount_id=sub_id, underlying=uly, period=period,
                 net_pnl=dm.net_pnl, return_pct=em.return_pct, win_rate=dm.win_rate,
                 profit_factor=dm.profit_factor, n_deals=dm.n_deals, updated_at=now,
             ))
-            n_symbol += 1
 
-    return {"client_performance": n_client, "strategy_performance": n_strategy,
-            "symbol_performance": n_symbol}
+    return {"client_performance": _bulk_insert(s, ClientPerformance, client_rows),
+            "strategy_performance": _bulk_insert(s, StrategyPerformance, strategy_rows),
+            "symbol_performance": _bulk_insert(s, SymbolPerformance, symbol_rows)}

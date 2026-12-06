@@ -774,6 +774,24 @@ pm2 restart web worker
   ```
   (psql: `docker exec -i cex_pg psql -U cex -d cex_option_reporting` when `$DATABASE_URL` isn't set.)
 
+### 10aa. Faster silver → gold (build 36, no migration)
+
+```bash
+pm2 restart pipeline   # nothing else — same tables, same results
+```
+
+- **No more full loads:** the newest positions per sub-account, the day's coin → USD rates, the
+  end-of-day unrealized PnL and the end-of-day equity come from SQL (`max(captured_at)` /
+  `DISTINCT ON` per key and day). silver.position_snapshot and silver.balance_snapshot are never
+  loaded whole.
+- **Bulk writes:** the three minute-level tables by one `INSERT … SELECT` each, every other table by
+  one `COPY`. Floats go into numeric columns as `%.15g`, exactly what the old ORM inserts stored.
+- **Log:** `gold <table>: N rows in X s` per table, `gold inputs: …`, `gold done in X s`.
+- **Now filled:** gold.client_pnl_daily and the equity metrics of the performance tables (the old
+  code read them before writing its own rows). Nothing reads them yet.
+- Measured on 20 days of minute snapshots (334k positions, 259k balances): **115 s → 7.7 s**, peak
+  memory 3.2 GB → 265 MB, gold identical value for value.
+
 ## Running everything as services (pm2)
 
 ```bash

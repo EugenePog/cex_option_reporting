@@ -310,6 +310,55 @@ docker inspect --format '{{.HostConfig.LogConfig}}' cex_pg    # should show max-
 
 run journalctl --vacuum-size=200M to get back space from the system journal.
 
+
+## 13. Cap the journal
+sed -i 's/^#\?SystemMaxUse=.*/SystemMaxUse=300M/' /etc/systemd/journald.conf
+grep SystemMaxUse /etc/systemd/journald.conf      # SystemMaxUse=300M
+systemctl restart systemd-journald
+journalctl --vacuum-size=300M
+
+
+## 14. Set pm2 log rotation
+pm2 install pm2-logrotate
+pm2 set pm2-logrotate:max_size 20M
+pm2 set pm2-logrotate:retain 5
+pm2 set pm2-logrotate:compress true
+pm2 flush                                          # clear log
+
+## 15. fail2ban bans an IP after a few failed tries. The SSH protection is on by default on Ubuntu
+apt install -y fail2ban
+systemctl enable --now fail2ban
+fail2ban-client status sshd            # after a while: "Currently banned: N"
+
+## 16. Set up SSH key
+# Generate a key on laptop
+ls ~/.ssh/id_ed25519.pub              # do you already have a key?
+ssh-keygen -t ed25519                 # only if not: press Enter for the default path;
+cat ~/.ssh/id_ed25519.pub             # UBLIC KEY VALUE
+# Copy to the server
+mkdir -p /root/.ssh && chmod 700 /root/.ssh
+echo 'PUBLIC KEY VALUE' >> /root/.ssh/authorized_keys
+chmod 600 /root/.ssh/authorized_keys
+# Check
+ssh root@SERVER_IP                    # should log in without the server password
+
+## 17. nginx: keep less loggs
+# install + daily timer
+apt install -y logrotate
+systemctl enable --now logrotate.timer
+systemctl list-timers | grep logrotate        # next run: daily
+# nginx: keep 7 days, max 100 MB per file
+sed -i 's/rotate [0-9]\+/rotate 7/' /etc/logrotate.d/nginx
+grep -q maxsize /etc/logrotate.d/nginx || sed -i 's/^\(\s*\)daily/\1daily\n\1maxsize 100M/' /etc/logrotate.d/nginx
+cat /etc/logrotate.d/nginx                    # check: daily, maxsize 100M, rotate 7
+# dry run over all configs: no output = OK
+logrotate -d /etc/logrotate.conf 2>&1 | grep -i error
+# One-time cleanup, only on a server where the logs already grew:
+ls -lhS /var/log/nginx | head
+truncate -s 0 /var/log/nginx/access.log       # safe: nginx keeps writing to the same file
+truncate -s 0 /var/log/btmp
+rm -f /var/log/nginx/*.gz                     # optional: drop the old archives now
+
 ## Troubleshooting
 
 | Symptom | Fix |

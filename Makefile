@@ -54,7 +54,7 @@ debug-payoff:  ## Diagnose report ③ (payoff): expiry coverage + settlement-pri
 web:  ## Run the web app (dev, autoreload)
 	uvicorn app.web.main:app --reload --host 0.0.0.0 --port 8000
 
-worker:  ## Telegram alerts for graph ① boxes — check every ALERTS_INTERVAL_SECONDS (pm2 `worker`)
+worker:  ## Telegram alerts (graph ① boxes, no fresh price, sub-account equity) — every ALERTS_INTERVAL_SECONDS (pm2 `worker`)
 	python -m app.cli worker --loop
 
 alerts-dry-run:  ## Print the Telegram alerts that would be sent now (sends and stores nothing)

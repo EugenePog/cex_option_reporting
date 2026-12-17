@@ -272,13 +272,17 @@ def worker(
                                  help="Print what would be sent now; send nothing, store nothing."),
     test: bool = typer.Option(False, "--test", help="Send one test message to the Telegram chat."),
 ) -> None:
-    """Telegram alerts for the boxes of Dashboard graph ① "Price with strategy boxes".
+    """Telegram alerts: graph ① boxes, no fresh price, sub-account equity.
 
-    What to watch is in core.notification_setting, edited in the admin Settings tab (per asset:
-    top / bottom strike reached or near — X / Y % from the strike — and last expiry reached or near —
-    N days before it; each with its own threshold, on/off, critical or not). Only boxes with at
-    least one open leg and alerts switched on are watched. Telegram: TELEGRAM_BOT_TOKEN / _CHAT_ID.
-    Build 35: also each active sub-account's equity in USD (graph ②) below the i / j thresholds.
+    What to watch is in core.notification_setting, edited in the admin Settings tab; each code has
+    its own threshold, on/off and critical flag:
+      a–f  boxes of Dashboard graph ① (per asset): top / bottom strike reached or near (X / Y %
+           from the strike), last expiry reached or near (N days before it) — only boxes with at
+           least one open leg and alerts switched on;
+      g–h  no fresh price for X minutes (per exchange × asset) — the box alerts can't check;
+      i–j  an active sub-account's equity in USD (graph ②) below X USD.
+    Each fires once per crossing / outage (a repeat waits at least ALERTS_REARM_MINUTES).
+    Telegram: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID.
     """
     setup_logging()
     from app.worker import alerts, notifier

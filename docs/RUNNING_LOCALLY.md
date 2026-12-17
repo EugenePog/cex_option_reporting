@@ -823,6 +823,17 @@ pm2 restart pipeline collector-history web     # web: the Box builder recompute 
 - **Look inside:** `SELECT key, value FROM silver.pipeline_state;` and
   `SELECT count(*), sum(skipped) FROM silver.ingest_run_done;`.
 
+### 10ac. Unused core tables dropped (build 39, migration 0036)
+
+```bash
+make migrate                                   # 0036: drops core.instrument, core.pipeline_watermark
+```
+
+Both tables came with 0004 and were never read or written (silver parses `inst_id` per row; the
+incremental state of build 37 is `silver.pipeline_state` / `silver.ingest_run_done`). The
+migration prints a row count if one of them is unexpectedly not empty; `alembic downgrade -1`
+recreates them empty. No restart needed. The worker's `--help` now lists all its alerts (a–j).
+
 ## Running everything as services (pm2)
 
 ```bash

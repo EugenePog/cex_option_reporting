@@ -287,6 +287,11 @@ Add:
 
 Copy the dumps off the server now and then (e.g. `scp user@SERVER_IP:~/backups/*.dump .`).
 
+Or pull a fresh dump from your laptop with `scripts/backup_prod.sh <ssh_user> <server_ip>`: it streams
+`pg_dump -Fc` from the `cex_pg` container over SSH into `~/backups/cex_option_reporting/` (nothing is
+written on the server) and keeps the newest 30 dumps. Optional: `SSH_PORT`, `KEEP`, `CEX_BACKUP_DIR`. The
+script's header shows how to restore a dump into a separate database.
+
 ## 11. Deploying updates
 
 ```bash

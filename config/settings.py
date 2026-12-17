@@ -89,6 +89,11 @@ class Settings(BaseSettings):
 
     # Pipeline cadence (seconds) for `pipeline --loop`
     pipeline_interval_seconds: int = Field(default=300, alias="PIPELINE_INTERVAL_SECONDS")
+    # build 37: mode of the `pipeline --loop` runs — incremental (default: bronze -> silver reads
+    # only the ingest runs it has not processed yet) or full (every bronze row: the switch back)
+    pipeline_mode: str = Field(default="incremental", alias="PIPELINE_MODE")
+    # build 37: after each history collection (INGEST_TIME_UTC), rebuild silver and gold in full
+    pipeline_full_after_history: bool = Field(default=True, alias="PIPELINE_FULL_AFTER_HISTORY")
 
     # Collector schedules (UTC). Comma-separated "HH:MM" times; "*:MM" = every hour at minute MM.
     # Default for both collectors: every hour on the hour (00:00, 01:00, …, 23:00).

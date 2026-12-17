@@ -1,4 +1,4 @@
-.PHONY: help install dev db-up db-down migrate revision init-db seed collect-snapshot-loop collect-loop backfill pipeline pipeline-silver pipeline-gold debug-expiries debug-payoff web worker alerts-dry-run alerts-test test lint format typecheck
+.PHONY: help install dev db-up db-down migrate revision init-db seed collect-snapshot-loop collect-loop backfill pipeline pipeline-full pipeline-silver pipeline-gold debug-expiries debug-payoff web worker alerts-dry-run alerts-test test lint format typecheck
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -33,8 +33,11 @@ collect-loop:  ## History scheduler (fills/closed/bills + BTC-USD 1m index candl
 backfill:  ## Full history depth from the exchange, then BTC-USD 1m index candles from the earliest position (one-off)
 	python -m app.cli backfill
 
-pipeline:  ## Run both transform stages (bronze->silver then silver->gold)
+pipeline:  ## Run both transform stages (bronze->silver incremental, then silver->gold)
 	python -m app.cli pipeline --stage all
+
+pipeline-full:  ## Run both stages with silver rebuilt from all of bronze (as after a history run)
+	python -m app.cli pipeline --stage all --mode full
 
 pipeline-silver:  ## Run only bronze->silver
 	python -m app.cli pipeline --stage silver

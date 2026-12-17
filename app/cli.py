@@ -5,7 +5,7 @@
     python -m app.cli history  [--loop]  # fills/closed/bills; --loop fires at INGEST_TIME_UTC (default hourly)
     python -m app.cli backfill           # collect full available history once (manual)
     python -m app.cli index-candles [--since YYYY-MM-DD]  # BTC-USD 1m index candles (gaps only)
-    python -m app.cli pipeline [--stage silver|gold|all] [--loop]  # transforms (default: all)
+    python -m app.cli pipeline [--stage silver|gold|all] [--mode incremental|full] [--loop]
     python -m app.cli worker  [--loop] [--dry-run] [--test]  # Telegram alerts: graph ① boxes, equity
 """
 from __future__ import annotations
@@ -123,6 +123,10 @@ def history(
             ingest_id = c.collect_history()
             typer.echo(f"[{c.writer.account_label}] history complete. ingest_id={ingest_id}")
         _sync_candles()
+        # build 37: like the scheduled run — a full rebuild of silver and gold afterwards
+        from app.pipelines.runner import run_full_after_history
+
+        run_full_after_history()
 
 
 def _sync_candles() -> None:
@@ -226,23 +230,32 @@ def index_candles(
 def pipeline(
     stage: str = typer.Option("all", help="Which stage to run: silver | gold | all."),
     loop: bool = typer.Option(False, help="Run continuously on a schedule."),
+    mode: str = typer.Option(None, help="incremental (only new bronze ingest runs) | full "
+                                        "(every bronze row). Default: incremental; with --loop, "
+                                        "PIPELINE_MODE."),
 ) -> None:
     """Run transforms. bronze->silver and silver->gold can run separately via --stage.
 
         python -m app.cli pipeline --stage silver
         python -m app.cli pipeline --stage gold
-        python -m app.cli pipeline                 # both (silver then gold)
+        python -m app.cli pipeline                 # both (silver then gold), incremental
+        python -m app.cli pipeline --mode full     # both, silver rebuilt from all of bronze
+
+    build 37: incremental silver reads only the bronze ingest runs it has not processed yet (and
+    rebuilds in full by itself when it must); gold is always rebuilt in full.
     """
     setup_logging()
     from app.pipelines import runner
 
     if stage not in ("silver", "gold", "all"):
         raise typer.BadParameter("stage must be silver | gold | all")
+    if mode is not None and mode.strip().lower() not in runner.MODES:
+        raise typer.BadParameter("mode must be incremental | full")
 
     if loop:
-        runner.run_loop(stage=stage)
+        runner.run_loop(stage=stage, mode=mode)
     else:
-        results = runner.run_stage(stage)
+        results = runner.run_stage(stage, (mode or runner.INCREMENTAL).strip().lower())
         for st, tables in results.items():
             for table, val in tables.items():
                 # silver returns (written, skipped); gold returns an int count

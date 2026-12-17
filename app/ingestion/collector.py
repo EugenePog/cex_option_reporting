@@ -120,20 +120,6 @@ class Collector:
 
 
 # --------------------------------------------------------------------------- #
-# Wiring for the dev OKX account (OKX_K_* env vars).
-# --------------------------------------------------------------------------- #
-def make_okx_k_collector() -> Collector:
-    """Assemble a Collector for the OKX 'K' dev account from settings."""
-    from app.connectors import make_connector
-    from config.settings import get_settings
-
-    s = get_settings()
-    connector = make_connector("OKX", s.okx_k_credentials())
-    writer = BronzeWriter(cex_code="OKX", account_label=s.okx_k_account_label)
-    return Collector(connector, writer)
-
-
-# --------------------------------------------------------------------------- #
 # Multi-account wiring — one Collector per row in core.cex_account.
 # --------------------------------------------------------------------------- #
 def iter_account_collectors(only_label: str | None = None) -> list[Collector]:

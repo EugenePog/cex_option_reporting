@@ -116,7 +116,10 @@ You should see `bronze.ingest_run` and `bronze.raw_balance/position/margin/opt_s
 
 ## 8. Collect data → bronze ✅
 
-Uses the OKX_K_* account. Collection is split into two schedules plus a one-off backfill:
+Collects every account in `core.cex_account`. Each one needs its own block in `.env`, named
+after its `label`: `<LABEL>_API_KEY` / `_API_SECRET` / `_PASSPHRASE` / `_FLAG` (label `OKX_M_BOX`
+→ `OKX_M_BOX_API_KEY`). An account without a block is skipped with a warning in the collector log.
+Collection is split into two schedules plus a one-off backfill:
 
 ```bash
 # Snapshot — point-in-time balance/positions/margin/greeks. Scheduler fires at each SNAPSHOT_TIMES_UTC

@@ -3,7 +3,8 @@
 Two independent schedules (UTC; a time "*:MM" = every hour at minute MM — the default for both is
 every hour on the hour):
   * snapshot — point-in-time data, fires at each time in SNAPSHOT_TIMES_UTC.
-  * history  — fills/closed/bills over a limited window, fires at each time in INGEST_TIME_UTC.
+  * history  — fills/closed/bills over a limited window, fires at each time in INGEST_TIME_UTC;
+               build 37: then rebuilds silver and gold in full (PIPELINE_FULL_AFTER_HISTORY).
 Both also top up the BTC-USD 1-minute index candles (bronze.raw_index_candle) after the accounts —
 market data, collected once per run (app.ingestion.index_candles). When both fire at the same time,
 an advisory lock lets only one of them fetch the candles.
@@ -44,6 +45,9 @@ def _run_history() -> None:
         except Exception:  # noqa: BLE001
             logger.exception("scheduled history collect raised for %s; scheduler continues", label)
     sync_index_candles(settings.ingest_daily_lookback_days)          # never raises
+    # build 37: then rebuild silver and gold in full (PIPELINE_FULL_AFTER_HISTORY) — never raises
+    from app.pipelines.runner import run_full_after_history
+    run_full_after_history()
 
 
 def _fmt(hour: int | str, minute: int) -> str:

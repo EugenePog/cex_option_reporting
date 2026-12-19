@@ -80,7 +80,7 @@ def _recompute_worker() -> None:
             _rc_state["last_started_at"] = datetime.now(timezone.utc)
         err = None
         try:
-            runner.run_stage("all")       # takes the pipeline advisory lock
+            runner.run_stage("all")       # incremental (build 37); takes the advisory lock
         except Exception as e:  # noqa: BLE001 - surfaced through /recompute status
             err = str(e)
             logger.exception("box builder recompute failed")

@@ -85,8 +85,8 @@ the error names the file and line.
 
 ## Other rules
 
-- Tables NOT seeded here: `instrument` (populated by the silver pipeline), `audit_log`,
-  `pipeline_watermark` and `notification_state` (written by the app / pipeline / alerts worker), and
+- Tables NOT seeded here: `audit_log` and the `notification_*_state` tables (written by the app /
+  alerts worker), the Analyze tab's `virtual_box` / `virtual_leg`, and
   `strategy_link` — the **manual strategy links (pins)** written by the admin **Box builder** tab.
 - **`--replace` and manual pins:** `--replace` truncates with `CASCADE`, which would also empty
   `core.strategy_link` (and silver/gold, which are rebuildable — pins are not). The loader therefore

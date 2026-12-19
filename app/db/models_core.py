@@ -2,8 +2,8 @@
 
 These are the manually-managed tables (users, accounts, subaccounts, strategies, rules, contract
 sizes per exchange, Telegram notification settings) plus
-a few system tables (audit_log, pipeline_watermark, notification_state — written by the alerts
-worker), the app-written manual strategy links (strategy_link, written by the admin Box
+a few system tables (audit_log; notification_state / notification_feed_state /
+notification_account_state — written by the alerts worker), the app-written manual strategy links (strategy_link, written by the admin Box
 builder — NOT seeded) and the admin Analyze tab's what-if boxes / positions (virtual_box,
 virtual_leg, build 26 — NOT seeded, never read by the pipeline or the Dashboard).
 Silver/gold rows are scoped and tagged via these. Kept in their own module; imported by
@@ -17,7 +17,6 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
-    Date,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
@@ -205,25 +204,6 @@ class StrategyLink(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-
-class Instrument(Base):
-    """Conformed instrument dimension — populated by the silver pipeline, not seeded."""
-
-    __tablename__ = "instrument"
-    __table_args__ = (
-        UniqueConstraint("cex_code", "inst_id", name="uq_instrument_cex_inst"),
-        {"schema": CORE},
-    )
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    cex_code: Mapped[str] = mapped_column(String(16))
-    inst_id: Mapped[str] = mapped_column(String(64))
-    underlying: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    opt_type: Mapped[str | None] = mapped_column(String(2), nullable=True)  # 'C' | 'P'
-    strike: Mapped[float | None] = mapped_column(Numeric, nullable=True)
-    expiry: Mapped[datetime | None] = mapped_column(Date, nullable=True)
-    contract_ccy: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    tick_size: Mapped[float | None] = mapped_column(Numeric, nullable=True)
 
 
 class ContractSize(Base):
@@ -460,14 +440,3 @@ class AuditLog(Base):
     action: Mapped[str] = mapped_column(String(64))
     target: Mapped[str | None] = mapped_column(String(255), nullable=True)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-class PipelineWatermark(Base):
-    """Incremental-pipeline bookkeeping — pipeline-written, not seeded."""
-
-    __tablename__ = "pipeline_watermark"
-    __table_args__ = {"schema": CORE}
-
-    stage: Mapped[str] = mapped_column(String(16), primary_key=True)   # 'silver' | 'gold'
-    cex_code: Mapped[str] = mapped_column(String(16), primary_key=True)
-    last_processed_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

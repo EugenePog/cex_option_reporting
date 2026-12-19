@@ -78,11 +78,12 @@ def test_loop_skips_silver_when_sources_unchanged(monkeypatch):
     monkeypatch.setattr(runner.bronze_to_silver, "run", lambda: runs.append(1) or {"x": (1, 0)})
     monkeypatch.setattr(runner, "_last_silver_source", None)
 
-    assert runner.run_silver(skip_unchanged=True) == {"silver": {"x": (1, 0)}}   # first: runs
-    assert runner.run_silver(skip_unchanged=True) == {"silver": {}}              # same: skipped
-    assert runner.run_silver() == {"silver": {"x": (1, 0)}}     # manual / Box builder: always runs
+    # build 37: the fingerprint skip belongs to the full mode (PIPELINE_MODE=full)
+    assert runner.run_silver("full", skip_unchanged=True) == {"silver": {"x": (1, 0)}}  # 1st: runs
+    assert runner.run_silver("full", skip_unchanged=True) == {"silver": {}}            # same: skip
+    assert runner.run_silver("full") == {"silver": {"x": (1, 0)}}     # manual: always runs
     source["v"] = ("bronze-2",)
-    assert runner.run_silver(skip_unchanged=True) == {"silver": {"x": (1, 0)}}   # changed: runs
+    assert runner.run_silver("full", skip_unchanged=True) == {"silver": {"x": (1, 0)}}  # changed
     assert len(runs) == 3
 
 
@@ -94,7 +95,7 @@ def test_failed_silver_run_is_not_remembered(monkeypatch):
         raise RuntimeError("db down")
     monkeypatch.setattr(runner.bronze_to_silver, "run", boom)
     with pytest.raises(RuntimeError):
-        runner.run_silver(skip_unchanged=True)
+        runner.run_silver("full", skip_unchanged=True)
     assert runner._last_silver_source is None       # the next loop tick tries again
 
 
@@ -115,8 +116,9 @@ def test_newest_snapshot_run_skips_runs_still_being_written():
         def resolve_subaccount(self, *_a):
             return 5
 
-    assert b2s._latest_snapshot_runs(_S(), _Lk()) == {5: "run-59"}
-    assert b2s._latest_snapshot_runs(_S(), _Lk(), frozenset({"run-59"})) == {5: "run-58"}
+    # build 37: (captured_at, ingest_id) — the time is kept for the incremental state
+    assert b2s._latest_snapshot_runs(_S(), _Lk()) == {5: (t2, "run-59")}
+    assert b2s._latest_snapshot_runs(_S(), _Lk(), frozenset({"run-59"})) == {5: (t1, "run-58")}
 
 
 def test_in_progress_window_is_bounded():

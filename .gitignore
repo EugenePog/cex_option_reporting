@@ -216,3 +216,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# macOS Finder metadata
+.DS_Store
+
+# Claude desktop / Cowork output folder (scratch files, not part of the app)
+Claude outputs/

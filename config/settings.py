@@ -26,31 +26,13 @@ class Settings(BaseSettings):
     credentials_fernet_key: str = Field(default="", alias="CREDENTIALS_FERNET_KEY")
     app_secret_key: str = Field(default="", alias="APP_SECRET_KEY")
 
-    # OKX dev account "K" — single-account convenience for local testing.
-    # In production, per-account creds live encrypted in the DB (core.cex_account); these env
-    # vars are just a quick way to point the OKX adapter at one real account during development.
-    okx_k_api_key: str = Field(default="", alias="OKX_K_API_KEY")
-    okx_k_api_secret: str = Field(default="", alias="OKX_K_API_SECRET")
-    okx_k_passphrase: str = Field(default="", alias="OKX_K_PASSPHRASE")
-    okx_k_flag: str = Field(default="0", alias="OKX_K_FLAG")  # "0" live, "1" demo
-
-    def okx_k_credentials(self) -> "Credentials":
-        """Build a connector Credentials object from the OKX_K_* env vars."""
-        from app.connectors.base import Credentials
-
-        return Credentials(
-            api_key=self.okx_k_api_key,
-            api_secret=self.okx_k_api_secret,
-            passphrase=self.okx_k_passphrase,
-            flag=self.okx_k_flag,
-        )
-
     # --- Multi-account credentials ---------------------------------------- #
     # Each core.cex_account has a `label` (e.g. "OKX_K", "OKX_M_HEDGE"). Its API
     # credentials live in the environment under that label as a prefix:
     #     <LABEL>_API_KEY / <LABEL>_API_SECRET / <LABEL>_PASSPHRASE / <LABEL>_FLAG
-    # This is the multi-account convention: one credential block per account.
-    # (In production these move to the encrypted columns on core.cex_account.)
+    # This is the only convention, dev and prod alike: one credential block per account.
+    # (The *_enc columns on core.cex_account are planned for encrypted creds; nothing reads
+    # them yet.)
     def _env_map(self) -> dict[str, str]:
         """Merged view of the .env file plus the process environment (process env wins).
 
@@ -89,6 +71,11 @@ class Settings(BaseSettings):
 
     # Pipeline cadence (seconds) for `pipeline --loop`
     pipeline_interval_seconds: int = Field(default=300, alias="PIPELINE_INTERVAL_SECONDS")
+    # build 37: mode of the `pipeline --loop` runs — incremental (default: bronze -> silver reads
+    # only the ingest runs it has not processed yet) or full (every bronze row: the switch back)
+    pipeline_mode: str = Field(default="incremental", alias="PIPELINE_MODE")
+    # build 37: after each history collection (INGEST_TIME_UTC), rebuild silver and gold in full
+    pipeline_full_after_history: bool = Field(default=True, alias="PIPELINE_FULL_AFTER_HISTORY")
 
     # Collector schedules (UTC). Comma-separated "HH:MM" times; "*:MM" = every hour at minute MM.
     # Default for both collectors: every hour on the hour (00:00, 01:00, …, 23:00).
@@ -98,8 +85,6 @@ class Settings(BaseSettings):
     # History collector: fills/closed-positions/bills over a limited window (see lookback below).
     ingest_time_utc: str = Field(default="*:00", alias="INGEST_TIME_UTC")
     ingest_daily_lookback_days: int = Field(default=1, alias="INGEST_DAILY_LOOKBACK_DAYS")  # today + N prior days of history
-
-    okx_k_account_label: str = Field(default="OKX_K", alias="OKX_K_ACCOUNT_LABEL")  # tag stored on bronze rows
 
     # Index candles (OKX market/history-index-candles, 1-minute bars) -> bronze.raw_index_candle.
     # Comma-separated OKX index ids; empty disables candle collection.

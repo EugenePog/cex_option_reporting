@@ -10,10 +10,15 @@ link to their leg via `position_leg_id`.
 
 Market data: `index_candle` holds the typed 1-minute index candles (e.g. BTC-USD) from
 bronze.raw_index_candle — no account columns (added in 0021).
+
+Pipeline bookkeeping (build 37, 0035): `ingest_run_done` (the bronze ingest runs silver has
+processed) and `pipeline_state` (what the last run was built from), used by the incremental
+bronze -> silver run; `position_leg.src` keeps the two halves a leg is built from.
 """
 from __future__ import annotations
 
 from datetime import date, datetime
+from typing import Any
 
 from sqlalchemy import (
     BigInteger,
@@ -24,7 +29,9 @@ from sqlalchemy import (
     Numeric,
     String,
     UniqueConstraint,
+    func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -291,6 +298,12 @@ class PositionLeg(Base):
         BigInteger, ForeignKey("core.strategy_link.id", ondelete="SET NULL"), nullable=True
     )
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # build 37 (0035): the snapshot run of the leg's latest position row (open vs stale), and the
+    # two halves the leg's columns are merged from — {"o": latest position row, "c": its
+    # positions-history row} (bronze_to_silver._merge_leg). Lets an incremental run update a leg
+    # from new bronze rows alone. NULL until the first run of build 37.
+    last_ingest_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    src: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
 
 class IndexCandle(Base):
@@ -320,3 +333,38 @@ class IndexCandle(Base):
     close: Mapped[float] = mapped_column(Numeric)
     bronze_id: Mapped[int] = mapped_column(BigInteger, index=True)   # bronze.raw_index_candle.id
     ingest_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class IngestRunDone(Base):
+    """A bronze ingest run whose rows silver has processed (build 37, 0035).
+
+    Written by every silver run in the same transaction as the silver rows: a full rebuild marks
+    every run it read, an incremental run the runs it processed. `finished_at` = the run's
+    bronze.ingest_run.finished_at as seen then; NULL means the run was still RUNNING, counted
+    because it was older than IN_PROGRESS_MAX_MINUTES (a crashed or slow collector) — if it finishes
+    later, the next incremental run processes it again (upserts are idempotent)."""
+
+    __tablename__ = "ingest_run_done"
+    __table_args__ = {"schema": SILVER}
+
+    ingest_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    processed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                   server_default=func.now())
+    mode: Mapped[str] = mapped_column(String(16))          # full | incremental
+    skipped: Mapped[int] = mapped_column(Integer, default=0,     # rows of unresolved sub-accounts
+                                         server_default="0")
+
+
+class PipelineState(Base):
+    """Key → JSON value: what silver was last built from (build 37, 0035) — the silver version,
+    the core fingerprints (accounts / boxes and rules / pins), the newest snapshot run per
+    sub-account, and when the last full / incremental run finished."""
+
+    __tablename__ = "pipeline_state"
+    __table_args__ = {"schema": SILVER}
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[Any] = mapped_column(JSONB, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 server_default=func.now())

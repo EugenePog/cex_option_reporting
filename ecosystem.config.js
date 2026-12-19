@@ -27,12 +27,14 @@ module.exports = {
     },
     {
       // History collector: fills/closed/bills, at each INGEST_TIME_UTC entry (default: hourly). Long-lived.
+      // build 37: after each collection it rebuilds silver + gold in full (PIPELINE_FULL_AFTER_HISTORY).
       name: "collector-history",
       script: PY,
       args: "-m app.cli history --loop",
       ...common,
     },
     {
+      // build 37: PIPELINE_MODE (default incremental) every PIPELINE_INTERVAL_SECONDS.
       name: "pipeline",
       script: PY,
       args: "-m app.cli pipeline --loop",

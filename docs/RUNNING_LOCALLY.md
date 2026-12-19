@@ -116,7 +116,10 @@ You should see `bronze.ingest_run` and `bronze.raw_balance/position/margin/opt_s
 
 ## 8. Collect data → bronze ✅
 
-Uses the OKX_K_* account. Collection is split into two schedules plus a one-off backfill:
+Collects every account in `core.cex_account`. Each one needs its own block in `.env`, named
+after its `label`: `<LABEL>_API_KEY` / `_API_SECRET` / `_PASSPHRASE` / `_FLAG` (label `OKX_M_BOX`
+→ `OKX_M_BOX_API_KEY`). An account without a block is skipped with a warning in the collector log.
+Collection is split into two schedules plus a one-off backfill:
 
 ```bash
 # Snapshot — point-in-time balance/positions/margin/greeks. Scheduler fires at each SNAPSHOT_TIMES_UTC
@@ -791,6 +794,45 @@ pm2 restart pipeline   # nothing else — same tables, same results
   code read them before writing its own rows). Nothing reads them yet.
 - Measured on 20 days of minute snapshots (334k positions, 259k balances): **115 s → 7.7 s**, peak
   memory 3.2 GB → 265 MB, gold identical value for value.
+
+### 10ab. Incremental silver + full rebuild after history (build 37, migration 0035)
+
+```bash
+make migrate                                   # 0035: silver.ingest_run_done, silver.pipeline_state,
+                                               #       silver.position_leg.last_ingest_id / src
+pm2 restart pipeline collector-history web     # web: the Box builder recompute is incremental too
+```
+
+- **The loop** (pm2 `pipeline`, every `PIPELINE_INTERVAL_SECONDS`): `PIPELINE_MODE=incremental`
+  (default). bronze → silver reads only the bronze ingest runs it has not processed yet
+  (`silver.ingest_run_done`); gold is still rebuilt in full on every tick. The first run after
+  the migration is a full rebuild (there is no state yet).
+- **After every history collection** (pm2 `collector-history`, at `INGEST_TIME_UTC`): a full
+  rebuild of silver and gold — the daily reconciliation. `PIPELINE_FULL_AFTER_HISTORY=false` turns
+  it off. The schedule is `INGEST_TIME_UTC`; an older `.env` may still say `INGEST_HOUR_UTC`,
+  which is not read (the default, every hour, then applies).
+- **By hand:** `make pipeline` (incremental), `make pipeline-full` or
+  `python -m app.cli pipeline --mode full` (silver from all of bronze).
+- **Switch back without a deploy:** `PIPELINE_MODE=full` + `pm2 restart pipeline`.
+- **Rebuilds in full by itself** (and logs why) when there is no state yet, `SILVER_VERSION`
+  changed, exchange accounts / sub-accounts changed, a leg has no `src`, or the incremental run
+  raised (nothing of it was written).
+- **Log:** `silver incremental done in 0.09 s: 25 ingest run(s) (0 again); boxes: …`,
+  `silver: nothing new … skipped`, `silver: full rebuild instead of incremental — <reason>`, and a
+  WARNING when rows were skipped (unresolved sub-account — the next full rebuild reads them again).
+- **Look inside:** `SELECT key, value FROM silver.pipeline_state;` and
+  `SELECT count(*), sum(skipped) FROM silver.ingest_run_done;`.
+
+### 10ac. Unused core tables dropped (build 39, migration 0036)
+
+```bash
+make migrate                                   # 0036: drops core.instrument, core.pipeline_watermark
+```
+
+Both tables came with 0004 and were never read or written (silver parses `inst_id` per row; the
+incremental state of build 37 is `silver.pipeline_state` / `silver.ingest_run_done`). The
+migration prints a row count if one of them is unexpectedly not empty; `alembic downgrade -1`
+recreates them empty. No restart needed. The worker's `--help` now lists all its alerts (a–j).
 
 ## Running everything as services (pm2)
 

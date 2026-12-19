@@ -28,9 +28,8 @@ they get their own ids, and rows only in the database are left alone. A CSV row 
 can't be found stops the whole load (nothing is written) and names the file and line. Only the
 columns a CSV has are written (e.g. `strategy.send_notifications` only when the column is there).
 
-`instrument` is derived by the silver pipeline; `audit_log` / `pipeline_watermark` /
-`notification_state` are app-written; `strategy_link` holds the Box builder's manual pins —
-app-written, never seeded.
+`audit_log` and the `notification_*_state` tables are app-written; `strategy_link` holds the
+Box builder's manual pins — app-written, never seeded.
 
 `--replace` truncates with CASCADE, which also empties every table referencing core.strategy —
 including core.strategy_link. Manual pins are NOT rebuildable from bronze, so replace refuses to run

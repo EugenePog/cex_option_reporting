@@ -1,12 +1,17 @@
-"""Fetch OPTION positions from the OKX account configured via OKX_K_* env vars.
+"""Fetch OPTION positions from one OKX account, using its <LABEL>_* credentials in .env.
+
+The label is the account's `label` in core.cex_account (default OKX_K). Credentials are
+read the same way the collectors read them (Settings.credentials_for_label):
+<LABEL>_API_KEY / <LABEL>_API_SECRET / <LABEL>_PASSPHRASE / <LABEL>_FLAG.
 
 This is a live call — it needs:
   * `python-okx` installed  (comes with `make install`)
-  * the OKX_K_API_KEY / OKX_K_API_SECRET / OKX_K_PASSPHRASE / OKX_K_FLAG values in .env
+  * the <LABEL>_* values in .env
   * network access to OKX
 
 Run:
-    python scripts/okx_positions.py
+    python scripts/okx_positions.py            # label OKX_K
+    python scripts/okx_positions.py OKX_M_BOX  # another account
 """
 from __future__ import annotations
 
@@ -21,17 +26,19 @@ from config.settings import get_settings  # noqa: E402
 
 
 def main() -> None:
+    label = (sys.argv[1] if len(sys.argv) > 1 else "OKX_K").strip().upper()
     settings = get_settings()
-    creds = settings.okx_k_credentials()
+    creds = settings.credentials_for_label(label)
 
     if not creds.api_key:
         raise SystemExit(
-            "OKX_K_API_KEY is empty. Add OKX_K_API_KEY / OKX_K_API_SECRET / "
-            "OKX_K_PASSPHRASE / OKX_K_FLAG to your .env first."
+            f"{label}_API_KEY is empty. Add {label}_API_KEY / {label}_API_SECRET / "
+            f"{label}_PASSPHRASE / {label}_FLAG to your .env first."
         )
 
     conn = make_connector("OKX", creds)
-    print(f"Connector: {conn.cex_code}  (flag={creds.flag!r} — '0' live, '1' demo)\n")
+    print(f"Connector: {conn.cex_code}, account {label}"
+          f"  (flag={creds.flag!r} — '0' live, '1' demo)\n")
 
     positions = conn.fetch_positions(subacct="")  # single-account keys → subacct unused
 

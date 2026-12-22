@@ -834,6 +834,71 @@ incremental state of build 37 is `silver.pipeline_state` / `silver.ingest_run_do
 migration prints a row count if one of them is unexpectedly not empty; `alembic downgrade -1`
 recreates them empty. No restart needed. The worker's `--help` now lists all its alerts (a–j).
 
+### 10ad. Option history from an OKX statement CSV (build 40, no migration)
+
+For option positions older than the API returns (fills / positions-history ~3 months). Export the
+statement in OKX (*Assets → Statement*, CSV) and import it into one account:
+
+```bash
+make import-okx-csv FILE=~/Downloads/statement.csv LABEL=OKX_K_BOX DRY=1   # report only, writes nothing
+make import-okx-csv FILE=~/Downloads/statement.csv LABEL=OKX_K_BOX         # load + full silver/gold rebuild
+make import-okx-csv FILE=… LABEL=… SUBACCT=<name>                          # a sub-account other than the main one
+make import-okx-csv FILE=… LABEL=… FORCE=1                                 # load despite the account check (read it first)
+python -m app.cli index-candles                                            # candles back to the oldest leg (graph ①, USD)
+```
+
+Options are **make variables**, not `--flags` (make would read `--force-account` as one of its
+own options): `DRY=1` (`--dry-run`), `FORCE=1` (`--force-account`), `MIN_AGE=N`
+(`--min-age-days N`, default 90), `NO_PIPELINE=1` (`--no-pipeline`). The flags in brackets are
+for `python -m app.cli import-okx-csv FILE --label L …`.
+
+- **Only option positions are loaded** — every other row (swaps, futures, margin, transfers …) is
+  counted and skipped. Each closed position becomes the bronze rows the API would have written:
+  one positions-history row, its fills, its bills (expiries included, with the settlement price).
+- **Nothing the API has loaded is loaded again.** The report lists every position with its decision:
+
+  | In the report | Meaning |
+  |---|---|
+  | `LOAD` | written |
+  | still open at the end of the file | the API's snapshots own open positions |
+  | the API already loaded this position | an API positions-history row overlaps it (±2 min) |
+  | the API saw this position open | an API position snapshot inside its window |
+  | the API already loaded trades of this position | an API fill with one of its bill / order ids — under **any** account (OKX ids are unique), shown as `(bill … under OKX_M_BOX/(main))` |
+  | already imported from a statement | a re-run — nothing is written twice |
+  | closed less than the minimum age ago | younger than `--min-age-days`: the API still returns it |
+  | can't be rebuilt with certainty | opened before the file starts, a flip through zero, an expiry that doesn't match … — the whole instrument is left out |
+
+- **Right account?** The statement names a UID, not a label. Before writing, its option bill ids
+  are looked up in bronze: found under another account → `STOPPED`, exit code 1, nothing written;
+  found under this one → OK; found nowhere → loads with a warning — compare the file's UID with
+  the account first (a dry run shows it). On a STOP the report lists each bill found (time,
+  instrument, action, which account, which collector run, whether its position would load) and,
+  when they are all under one account, the label to try:
+
+  ```
+  Account check: STOP — 3 of the file's 56 option bills are already in bronze under OKX_M_BOX/(main) (3) — wrong account?
+    the file's bills already in bronze under another account:
+      2026-12-05 12:39  BTC-USD-270129-32000-P   Sell 2  bill 4159… → OKX_M_BOX/(main), API history  · its position: skip — still open at the end of the file
+    → the statement is probably OKX_M_BOX/(main)'s — check with: make import-okx-csv FILE=… LABEL=OKX_M_BOX DRY=1
+  ```
+
+  OKX bill ids are unique per account, so a bill under another label nearly always means the file
+  is that account's. `FORCE=1` loads it anyway (the report then says *STOP overridden*); trades
+  the API stored under the other account are still skipped, but everything else is attributed to
+  the label you gave.
+- **Exit codes:** 0 loaded / nothing to load, 1 stopped by the account check, 2 bad file or
+  unknown account (`import stopped: …`).
+- **Boxes:** imported legs go to the account's `unassigned` box — one wide box on graph ①. Move
+  them with a strategy rule (`{"opened_before": "2026-07-04"}` in `seed/<env>/strategy_rule.csv`, then `make seed`) or pins in the
+  Box builder.
+- **Find / undo an import:** rows have ids starting with `csv-` and a payload key `_import`; the
+  load is one ingest run:
+  `SELECT ingest_id, started_at, row_count FROM bronze.ingest_run WHERE mode = 'csv';`.
+  To take one back, delete its rows from `bronze.raw_closed_position`, `raw_trade_fill` and
+  `raw_bill` by `ingest_id`, then `make pipeline-full`.
+- **Not in a statement**, so not imported: position snapshots (graph ② history, greeks) and the
+  index price at each fill (USD comes from the candles — run `index-candles`).
+
 ## Running everything as services (pm2)
 
 ```bash

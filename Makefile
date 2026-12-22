@@ -1,4 +1,4 @@
-.PHONY: help install dev db-up db-down migrate revision init-db seed collect-snapshot-loop collect-loop backfill pipeline pipeline-full pipeline-silver pipeline-gold debug-expiries debug-payoff web worker alerts-dry-run alerts-test test lint format typecheck
+.PHONY: help install dev db-up db-down migrate revision init-db seed collect-snapshot-loop collect-loop backfill import-okx-csv pipeline pipeline-full pipeline-silver pipeline-gold debug-expiries debug-payoff web worker alerts-dry-run alerts-test test lint format typecheck
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -32,6 +32,10 @@ collect-loop:  ## History scheduler (fills/closed/bills + BTC-USD 1m index candl
 
 backfill:  ## Full history depth from the exchange, then BTC-USD 1m index candles from the earliest position (one-off)
 	python -m app.cli backfill
+
+import-okx-csv:  ## Option positions from an OKX statement CSV into bronze, no duplicates: FILE=… LABEL=… [SUBACCT=] [DRY=1] [FORCE=1] [MIN_AGE=90] [NO_PIPELINE=1]
+	@test -n "$(FILE)" -a -n "$(LABEL)" || { echo "usage: make import-okx-csv FILE=statement.csv LABEL=<account label> [SUBACCT=<sub-account>] [DRY=1] [FORCE=1] [MIN_AGE=<days>] [NO_PIPELINE=1]"; echo "  options are make variables (FORCE=1), not --flags"; exit 2; }
+	python -m app.cli import-okx-csv "$(FILE)" --label "$(LABEL)" --subacct "$(SUBACCT)" $(if $(DRY),--dry-run,) $(if $(FORCE),--force-account,) $(if $(MIN_AGE),--min-age-days $(MIN_AGE),) $(if $(NO_PIPELINE),--no-pipeline,)
 
 pipeline:  ## Run both transform stages (bronze->silver incremental, then silver->gold)
 	python -m app.cli pipeline --stage all

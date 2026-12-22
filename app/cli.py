@@ -5,6 +5,7 @@
     python -m app.cli history  [--loop]  # fills/closed/bills; --loop fires at INGEST_TIME_UTC (default hourly)
     python -m app.cli backfill           # collect full available history once (manual)
     python -m app.cli index-candles [--since YYYY-MM-DD]  # BTC-USD 1m index candles (gaps only)
+    python -m app.cli import-okx-csv FILE --label L [--subacct S] [--dry-run]  # OKX statement
     python -m app.cli pipeline [--stage silver|gold|all] [--mode incremental|full] [--loop]
     python -m app.cli worker  [--loop] [--dry-run] [--test]  # Telegram alerts: graph ① boxes, equity
 """
@@ -224,6 +225,50 @@ def index_candles(
         d = datetime.strptime(since, "%Y-%m-%d")
         start = d.replace(tzinfo=timezone.utc)
     _backfill_candles(start)
+
+
+@app.command("import-okx-csv")
+def import_okx_csv(
+    file: str = typer.Argument(..., help="OKX statement CSV (Assets → Bills → export)."),
+    label: str = typer.Option(..., "--label", help="Account label (core.cex_account.label)."),
+    subacct: str = typer.Option("", "--subacct", help="Sub-account name (core.subaccount."
+                                                       "subacct_name); empty = the main one."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report only; write nothing."),
+    min_age_days: int = typer.Option(90, "--min-age-days",
+                                     help="Load only positions closed at least this many days "
+                                          "ago (OKX keeps newer ones in its API)."),
+    force_account: bool = typer.Option(False, "--force-account",
+                                       help="Load even if the file's bills are in bronze under "
+                                            "another account."),
+    no_pipeline: bool = typer.Option(False, "--no-pipeline",
+                                     help="Don't run the full silver + gold rebuild afterwards."),
+) -> None:
+    """Load option positions from an OKX statement CSV into bronze — never a duplicate.
+
+    Only option trades and expiries are used (every other row is skipped). Positions are rebuilt
+    per instrument; a position is loaded only when it is complete and closed, closed at least
+    --min-age-days ago, not imported before, and unknown to the API (no overlapping API position,
+    position snapshot or fill). See app/ingestion/okx_csv.py. After a real load, silver and gold
+    are rebuilt in full (as after a history collection).
+    """
+    setup_logging()
+    from app.ingestion.okx_csv import StatementError
+    from app.ingestion.okx_csv_import import CsvImportError, format_report, run_import
+
+    try:
+        rep = run_import(file, label=label, subacct=subacct, dry_run=dry_run,
+                         min_age_days=min_age_days, force_account=force_account)
+    except (StatementError, CsvImportError, FileNotFoundError) as e:
+        typer.echo(f"import stopped: {e}", err=True)
+        raise typer.Exit(2) from e
+    typer.echo(format_report(rep))
+    if rep.stopped:
+        raise typer.Exit(1)
+    if rep.ingest_id and sum(rep.written.values()) and not no_pipeline:
+        # like a history collection: rebuild silver and gold in full (PIPELINE_FULL_AFTER_HISTORY)
+        from app.pipelines.runner import run_full_after_history
+
+        run_full_after_history()
 
 
 @app.command()

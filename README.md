@@ -30,6 +30,7 @@ python -m app.cli set-password you@example.com   # login password for a seeded u
 python -m app.cli snapshot         # one snapshot collection pass (make collect-snapshot-loop = scheduled)
 python -m app.cli history          # one history pass (fills / closed / bills; make collect-loop = scheduled)
 make backfill                      # one-off: full history depth + index candles from the earliest position
+make import-okx-csv FILE=… LABEL=… DRY=1   # older option positions from an OKX statement CSV (RUNNING_LOCALLY §10ad)
 make pipeline                      # one bronze->silver->gold pass
 make web                           # dev web server at http://localhost:8000
 make help                          # every make target
@@ -49,9 +50,9 @@ pm2 logs
 ```
 app/
   cli.py        Typer entrypoints (init-db, seed, snapshot, history, set-password, backfill,
-                index-candles, pipeline, worker)
+                index-candles, import-okx-csv, pipeline, worker)
   connectors/   CEX abstraction (BaseCexConnector -> okx/; bybit/ is an empty placeholder)
-  ingestion/    collectors + schedulers -> bronze (incl. BTC-USD 1m index candles)
+  ingestion/    collectors + schedulers -> bronze (incl. BTC-USD 1m index candles, OKX statement CSV import)
   pipelines/    bronze -> silver -> gold (Python / SQLAlchemy)
   domain/       pure logic (instruments, contract sizes, legs, strategy rules, boxes, alerts,
                 Black-76 pricing, metrics, Analyze what-if) — no I/O
